@@ -96,17 +96,21 @@ def format_date(dt: datetime) -> str:
 def resolve_dates(production_date_input=None, expired_date_input=None):
     """
     Menentukan tanggal produksi & expired dengan prioritas:
-    1. Nilai eksplisit yang dikirim (misal via perintah user)
-    2. MANUAL_PRODUCTION_DATE dari config (jika di-hardcode)
-    3. Tanggal hari ini (real-time)
+    1. Nilai eksplisit yang dikirim (misal via perintah user: 12-12-2012)
+       -> expired otomatis persis 1 tahun setelahnya (12-12-2013)
+    2. Jika IsDateOverride True (dan tidak ada input tanggal kustom)
+       -> MANUAL_PRODUCTION_DATE & MANUAL_EXPIRED_DATE
+    3. Jika IsDateOverride False
+       -> Otomatis real-time (hari ini & +1 tahun ke depan)
     """
     cfg = get_config()
+    is_override = cfg.get("IsDateOverride", False)
 
     # 1. Tentukan Tanggal Produksi
     if production_date_input is not None:
         p_date = parse_date_str(production_date_input)
         is_hardcoded = False
-    elif cfg.get("MANUAL_PRODUCTION_DATE") is not None:
+    elif is_override and cfg.get("MANUAL_PRODUCTION_DATE") is not None:
         p_date = parse_date_str(cfg["MANUAL_PRODUCTION_DATE"])
         is_hardcoded = True
     else:
@@ -116,9 +120,11 @@ def resolve_dates(production_date_input=None, expired_date_input=None):
     # 2. Tentukan Tanggal Expired
     if expired_date_input is not None:
         e_date = parse_date_str(expired_date_input)
-    elif cfg.get("MANUAL_EXPIRED_DATE") is not None:
+    elif production_date_input is None and is_override and cfg.get("MANUAL_EXPIRED_DATE") is not None:
+        # HANYA gunakan MANUAL_EXPIRED_DATE jika user TIDAK menginput tanggal kustom
         e_date = parse_date_str(cfg["MANUAL_EXPIRED_DATE"])
     else:
+        # Otomatis: tanggal sama persis, 1 tahun berikutnya dari p_date
         try:
             e_date = p_date.replace(year=p_date.year + 1)
         except ValueError:
@@ -149,7 +155,7 @@ def generate_pdf(
     p_date, e_date, _ = resolve_dates(production_date, expired_date)
 
     prod_text = f"TGL PRODUKSI : {format_date(p_date)}"
-    exp_text = f"EXPIRED DATE : {format_date(e_date)}"
+    exp_text = f"EXPIRED DATE  : {format_date(e_date)}"
 
     # Hitung lebar teks untuk memaksimalkan area dan menjaga kerapian
     w1 = pdfmetrics.stringWidth(prod_text, FONT_NAME, FONT_SIZE)

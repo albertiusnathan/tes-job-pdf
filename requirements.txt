@@ -1,3 +1,4 @@
 PyMuPDF
 reportlab
 python-telegram-bot
+pywin32

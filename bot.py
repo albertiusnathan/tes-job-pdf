@@ -1,15 +1,16 @@
 """
-Telegram Bot - Stiker Tanggal Produksi
-Bot untuk generate dan mengirim PDF stiker tanggal produksi secara otomatis.
+Telegram Bot - Stiker Tanggal Produksi & Cetak Otomatis
+Bot untuk generate dan mencetak stiker tanggal produksi langsung ke printer (Default / EPSON L360).
 
 Fitur:
-- /start - Menampilkan pesan selamat datang & status stage aktif
+- /start - Menampilkan pesan selamat datang, status printer & stage aktif
 - /help - Menampilkan panduan lengkap
-- /cetak <jumlah> [tanggal] - Generate & kirim PDF stiker (bisa cantumkan tanggal kustom)
-- /info - Informasi tanggal & stage (Testing / Production)
+- /cetak <jumlah> [tanggal] - Cetak langsung ke printer (kertas F4)
+- /unduh <jumlah> [tanggal] - Unduh file PDF stiker langsung di chat
+- /info - Informasi status printer, stage & tanggal aktif
 - /settanggal <DD-MM-YYYY> - Hardcode tanggal sementara untuk sesi testing/debugging
 - /resettanggal - Mengembalikan tanggal ke otomatis / config default
-- Cukup kirim angka untuk cetak cepat (misal: 5)
+- Cukup kirim angka (misal: 5) untuk cetak langsung ke printer!
 """
 
 import os
@@ -27,6 +28,7 @@ from telegram.ext import (
 
 from pdf_generator import generate_pdf, format_date, resolve_dates, STICKERS_PER_PAGE
 from config import get_config, parse_date_str
+from printer_service import print_pdf_f4, get_default_printer_name, get_printer_diagnostics
 
 # Ambil config aktif saat startup
 CFG = get_config()
@@ -62,22 +64,23 @@ def get_effective_dates(custom_date=None):
     """
     Mengambil tanggal produksi dan expired yang efektif berlaku.
     Urutan prioritas:
-    1. custom_date (dari argumen /cetak)
+    1. custom_date (dari argumen /cetak) -> expired otomatis +1 thn
     2. RUNTIME_OVERRIDE_DATE (dari /settanggal)
-    3. MANUAL_PRODUCTION_DATE (dari config.py)
+    3. MANUAL_PRODUCTION_DATE (jika IsDateOverride True)
     4. Real-time saat ini
     """
     target = custom_date or RUNTIME_OVERRIDE_DATE
     p_date, e_date, is_config_hardcoded = resolve_dates(target)
     
     is_override = (custom_date is not None) or (RUNTIME_OVERRIDE_DATE is not None) or is_config_hardcoded
-    source_desc = "Otomatis (Real-time)"
     if custom_date is not None:
         source_desc = "Kustom Perintah"
     elif RUNTIME_OVERRIDE_DATE is not None:
         source_desc = "Session Override (/settanggal)"
     elif is_config_hardcoded:
-        source_desc = "Hardcoded di config.py"
+        source_desc = "Manual di config.py (IsDateOverride=True)"
+    else:
+        source_desc = "Otomatis Real-time (IsDateOverride=False)"
 
     return p_date, e_date, is_override, source_desc
 
@@ -162,25 +165,30 @@ def stage_badge() -> str:
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handler untuk /start"""
     user = update.effective_user
+    cfg = get_config()
     p_date, _, is_override, source_desc = get_effective_dates()
+    target_printer = cfg.get("PRINTER_NAME") or get_default_printer_name()
 
     tag_hardcode = " 🔒 (Hardcoded)" if is_override else ""
 
     await update.message.reply_text(
         f"{stage_badge()}\n"
         f"👋 Halo, *{user.first_name}*!\n\n"
-        f"Selamat datang di *Bot Stiker Tanggal Produksi* 🏷️\n\n"
-        f"📅 Tanggal aktif: *{format_date(p_date)}*{tag_hardcode}\n"
-        f"ℹ️ Sumber tanggal: _{source_desc}_\n\n"
-        f"📌 *Cara Penggunaan:*\n"
-        f"• Kirim angka (misal: `5`) untuk cetak 5 lembar\n"
-        f"• Atau perintah: `/cetak 5`\n"
-        f"• Cetak dengan tanggal spesifik: `/cetak 5 20-11-2026`\n\n"
-        f"📋 *Menu Tersedia:*\n"
-        f"/info - Status stage & info tanggal\n"
-        f"/settanggal - Hardcode tanggal untuk debugging\n"
-        f"/resettanggal - Reset tanggal ke default\n"
-        f"/help - Bantuan lengkap",
+        f"Selamat datang di *Bot Cetak Stiker Tanggal Produksi* 🏷️\n\n"
+        f"🖨️ *Printer*: `{target_printer}`\n"
+        f"📄 *Kertas*: `F4 (Folio 21,59 × 33,02 cm)`\n"
+        f"📅 *Tanggal aktif*: *{format_date(p_date)}*{tag_hardcode}\n"
+        f"ℹ️ *Mode*: _{source_desc}_\n\n"
+        f"📌 *Cara Cetak Cepat:*\n"
+        f"• Cukup ketik angka (misal: `5`) untuk langsung cetak 5 lembar\n"
+        f"• Perintah cetak: `/cetak 5`\n"
+        f"• Cetak tanggal kustom: `/cetak 5 12-12-2012`\n\n"
+        f"📋 *Menu Lainnya:*\n"
+        f"/info - Status printer & stage\n"
+        f"/unduh <jml> - Unduh file PDF (tanpa cetak)\n"
+        f"/settanggal - Kunci tanggal sementara\n"
+        f"/resettanggal - Kembali ke otomatis\n"
+        f"/help - Panduan lengkap",
         parse_mode="Markdown",
     )
 
@@ -189,23 +197,25 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handler untuk /help"""
     cfg = get_config()
+    target_printer = cfg.get("PRINTER_NAME") or get_default_printer_name()
     await update.message.reply_text(
         f"{stage_badge()}\n"
         "📖 *PANDUAN PENGGUNAAN BOT*\n"
         "━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "🏷️ *Perintah Cetak:*\n"
-        "• `5` → cetak 5 lembar (otomatis tanggal aktif)\n"
-        "• `/cetak 3` → cetak 3 lembar\n"
-        "• `/cetak 5 25-12-2026` → cetak 5 lembar dengan tanggal produksi tertentu\n\n"
-        "⚙️ *Fitur Debugging & Hardcode:*\n"
-        "• `/info` → lihat konfigurasi stage & status tanggal\n"
-        "• `/settanggal 20-11-2026` → kunci tanggal produksi sementara\n"
-        "• `/resettanggal` → lepas kunci tanggal (kembali ke real-time)\n\n"
-        "📌 *Spesifikasi:*\n"
-        f"• Stage saat ini: `{cfg.get('ENV')}`\n"
-        f"• Font: Arial Bold 12pt (area maksimal)\n"
-        f"• 1 lembar F4 = {STICKERS_PER_PAGE} stiker (6,8 cm × 1,3 cm)\n"
-        f"• Auto Delete PDF: `{'Aktif' if cfg.get('AUTO_DELETE_PDF') else 'Nonaktif (File tersimpan)'}`\n",
+        "🖨️ *Perintah Cetak Langsung:*\n"
+        "• `5` *(ketik angka)* → Langsung mencetak 5 lembar ke printer\n"
+        "• `/cetak 3` → Mencetak 3 lembar\n"
+        "• `/cetak 5 12-12-2012` → Cetak 5 lembar dengan tanggal produksi 12 DEC 2012 (Expired: 12 DEC 2013)\n\n"
+        "📥 *Unduh File PDF (Opsional):*\n"
+        "• `/unduh 1` → Kirim file PDF ke chat telegram (tidak dicetak ke mesin printer)\n\n"
+        "⚙️ *Fitur Debugging & Konfigurasi:*\n"
+        "• `/info` → Periksa koneksi printer, kertas habis/tinta, dan tanggal\n"
+        "• `/settanggal 20-11-2026` → Kunci tanggal produksi sementara\n"
+        "• `/resettanggal` → Lepas kunci tanggal\n\n"
+        "📌 *Spesifikasi Mesin:*\n"
+        f"• Printer Tujuan: `{target_printer}`\n"
+        f"• Ukuran Kertas: F4 / Folio (3 kolom × 24 baris = {STICKERS_PER_PAGE} stiker/lbr)\n"
+        f"• Font: Arial Bold 12pt (area maksimal)\n",
         parse_mode="Markdown",
     )
 
@@ -217,23 +227,38 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p_date, e_date, is_override, source_desc = get_effective_dates()
     now = get_current_time()
 
-    status_date = "🔒 *HARDCODED*" if is_override else "🟢 *REAL-TIME (OTOMATIS)*"
+    target_printer = cfg.get("PRINTER_NAME") or get_default_printer_name()
+    diag = get_printer_diagnostics(target_printer)
+    
+    if diag["is_ready"]:
+        printer_status_str = "🟢 *ONLINE & SIAP MENCETAK*"
+    else:
+        printer_status_str = f"🔴 *PERINGATAN:* {'; '.join(diag['issues'])}"
 
-    await update.message.reply_text(
+    status_date = "🔒 *HARDCODED (MANUAL)*" if is_override else "🟢 *REAL-TIME (OTOMATIS)*"
+
+    msg = (
         f"{stage_badge()}\n"
-        "📊 *INFORMASI SISTEM & TANGGAL*\n"
+        "📊 *INFORMASI SISTEM, PRINTER & TANGGAL*\n"
         "━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"🏢 *Environment*: `{cfg.get('ENV').upper()}`\n"
-        f"📁 *Folder Output*: `{cfg.get('OUTPUT_DIR')}`\n"
-        f"🗑️ *Auto Delete PDF*: `{cfg.get('AUTO_DELETE_PDF')}`\n\n"
+        f"🖨️ *Printer*: `{target_printer}`\n"
+        f"⚡ *Status Printer*: {printer_status_str}\n"
+        f"📄 *Ukuran Kertas*: `F4 (Folio 21,59 × 33,02 cm)`\n"
+        f"🏢 *Environment*: `{cfg.get('ENV').upper()}`\n\n"
         f"📌 *Status Penanggalan*: {status_date}\n"
         f"📅 *TGL PRODUKSI*: `{format_date(p_date)}`\n"
-        f"📅 *EXPIRED DATE*: `{format_date(e_date)}`\n"
-        f"ℹ️ *Keterangan*: {source_desc}\n\n"
+        f"📅 *EXPIRED DATE  *: `{format_date(e_date)}`\n"
+        f"ℹ️ *Sumber*: {source_desc}\n\n"
         f"🕐 *Jam Server*: {now.strftime('%d-%m-%Y %H:%M:%S')} ({cfg.get('TIMEZONE')})\n"
-        f"🏷️ *Kapasitas*: {STICKERS_PER_PAGE} stiker / lembar F4\n",
-        parse_mode="Markdown",
+        f"🏷️ *Kapasitas*: {STICKERS_PER_PAGE} stiker / lembar F4\n"
     )
+
+    if diag.get("solutions"):
+        msg += "\n💡 *Solusi Printer Terdeteksi:*\n"
+        for sol in diag["solutions"]:
+            msg += f"• {sol}\n"
+
+    await update.message.reply_text(msg, parse_mode="Markdown")
 
 
 @auth_check
@@ -245,7 +270,7 @@ async def set_tanggal_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text(
             "❓ Masukkan tanggal yang ingin di-hardcode.\n\n"
             "Format: `DD-MM-YYYY` atau `YYYY-MM-DD`\n"
-            "Contoh: `/settanggal 20-11-2026`",
+            "Contoh: `/settanggal 12-12-2012`",
             parse_mode="Markdown",
         )
         return
@@ -257,10 +282,10 @@ async def set_tanggal_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         p_date, e_date, _, _ = get_effective_dates()
 
         await update.message.reply_text(
-            "🔒 *Tanggal Produksi Berhasil Di-Hardcode!*\n"
+            "🔒 *Tanggal Produksi Berhasil Dikunci!*\n"
             "━━━━━━━━━━━━━━━━━━━━━\n"
             f"📅 TGL PRODUKSI: *{format_date(p_date)}*\n"
-            f"📅 EXPIRED DATE: *{format_date(e_date)}*\n\n"
+            f"📅 EXPIRED DATE  : *{format_date(e_date)}*\n\n"
             "Semua cetakan berikutnya akan menggunakan tanggal ini.\n"
             "Gunakan `/resettanggal` untuk kembali ke tanggal otomatis.",
             parse_mode="Markdown",
@@ -281,7 +306,7 @@ async def reset_tanggal_command(update: Update, context: ContextTypes.DEFAULT_TY
         "🔄 *Tanggal Berhasil Direset!*\n"
         "━━━━━━━━━━━━━━━━━━━━━\n"
         f"📅 TGL PRODUKSI: *{format_date(p_date)}*\n"
-        f"📅 EXPIRED DATE: *{format_date(e_date)}*\n"
+        f"📅 EXPIRED DATE  : *{format_date(e_date)}*\n"
         f"ℹ️ Sumber: _{source_desc}_",
         parse_mode="Markdown",
     )
@@ -290,12 +315,12 @@ async def reset_tanggal_command(update: Update, context: ContextTypes.DEFAULT_TY
 
 @auth_check
 async def cetak_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handler untuk /cetak <jumlah> [tanggal_opsional]"""
+    """Handler untuk /cetak <jumlah> [tanggal_opsional] (Cetak langsung ke printer)."""
     if not context.args:
         await update.message.reply_text(
             "❓ Berapa lembar yang ingin dicetak?\n\n"
             "Contoh: `/cetak 5`\n"
-            "Atau dengan tanggal tertentu: `/cetak 5 25-12-2026`",
+            "Atau dengan tanggal tertentu: `/cetak 5 12-12-2012`",
             parse_mode="Markdown",
         )
         return
@@ -314,20 +339,48 @@ async def cetak_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"⚠️ {str(e)}")
             return
 
-    await _process_print(update, num_sheets, custom_date)
+    await _process_print_to_printer(update, num_sheets, custom_date)
+
+
+@auth_check
+async def unduh_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handler untuk /unduh <jumlah> [tanggal_opsional] (Kirim PDF ke chat tanpa mencetak)."""
+    if not context.args:
+        await update.message.reply_text(
+            "❓ Berapa lembar yang ingin diunduh filenya?\n\n"
+            "Contoh: `/unduh 1`",
+            parse_mode="Markdown",
+        )
+        return
+
+    try:
+        num_sheets = int(context.args[0])
+    except (ValueError, IndexError):
+        await update.message.reply_text("⚠️ Jumlah lembar harus berupa angka. Contoh: `/unduh 1`", parse_mode="Markdown")
+        return
+
+    custom_date = None
+    if len(context.args) >= 2:
+        try:
+            custom_date = parse_date_str(context.args[1])
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {str(e)}")
+            return
+
+    await _process_send_pdf(update, num_sheets, custom_date)
 
 
 @auth_check
 async def handle_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handler shortcut: jika user hanya mengirimkan angka (misal: 5)."""
+    """Handler shortcut: jika user hanya mengirimkan angka (misal: 5) -> langsung cetak ke printer."""
     text = update.message.text.strip()
     if re.match(r"^\d+$", text):
         num_sheets = int(text)
-        await _process_print(update, num_sheets)
+        await _process_print_to_printer(update, num_sheets)
 
 
-async def _process_print(update: Update, num_sheets: int, custom_date=None):
-    """Proses cetak PDF dan kirim ke user."""
+async def _process_print_to_printer(update: Update, num_sheets: int, custom_date=None):
+    """Proses pembuatan PDF dan langsung mengirimkan perintah cetak ke mesin printer."""
     cfg = get_config()
 
     if num_sheets <= 0:
@@ -338,16 +391,95 @@ async def _process_print(update: Update, num_sheets: int, custom_date=None):
         await update.message.reply_text("⚠️ Maksimal 50 lembar per cetak. Silakan bagi ke dalam beberapa batch.")
         return
 
-    p_date, e_date, is_override, source_desc = get_effective_dates(custom_date)
+    p_date, e_date, is_override, _ = get_effective_dates(custom_date)
     total_stickers = num_sheets * STICKERS_PER_PAGE
 
+    target_printer = cfg.get("PRINTER_NAME") or get_default_printer_name()
     stage_note = f" [{cfg['ENV'].upper()}]" if cfg["ENV"] == "testing" else ""
+
     status_msg = await update.message.reply_text(
-        f"⏳ Sedang membuat PDF{stage_note}...\n"
+        f"⏳ Sedang memproses dan mengirim ke printer{stage_note}...\n"
+        f"🖨️ Printer: *{target_printer}*\n"
         f"📋 {num_sheets} lembar ({total_stickers} stiker)\n"
-        f"📅 Tgl: *{format_date(p_date)}*",
+        f"📅 TGL PRODUKSI: *{format_date(p_date)}*\n"
+        f"📅 EXPIRED DATE  : *{format_date(e_date)}*",
         parse_mode="Markdown",
     )
+
+    try:
+        # 1. Buat PDF (kertas F4)
+        timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"stiker_{cfg['ENV']}_{timestamp_str}_{num_sheets}lembar.pdf"
+        output_path = os.path.join(cfg["OUTPUT_DIR"], filename)
+
+        generate_pdf(
+            num_sheets=num_sheets,
+            output_path=output_path,
+            production_date=p_date,
+            expired_date=e_date,
+        )
+
+        # 2. Kirim langsung ke Printer via printer_service (win32print)
+        print_res = print_pdf_f4(output_path, printer_name=target_printer)
+
+        await status_msg.delete()
+
+        # 3. Laporkan hasil cetak
+        if print_res["success"]:
+            badge = "🔒 (Manual)" if is_override else "🟢 (Otomatis)"
+            msg = (
+                f"🖨️ *Stiker Berhasil Dikirim ke Printer!*{stage_note}\n"
+                f"━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🖨️ Printer: *{print_res['printer_name']}*\n"
+                f"📄 Ukuran Kertas: *{print_res['paper_size']}*\n"
+                f"📋 Jumlah: *{num_sheets} lembar* ({total_stickers} stiker)\n"
+                f"📅 TGL PRODUKSI: *{format_date(p_date)}* {badge}\n"
+                f"📅 EXPIRED DATE  : *{format_date(e_date)}*\n"
+            )
+            if cfg["ENV"] == "testing" and not cfg["AUTO_DELETE_PDF"]:
+                msg += f"\n💾 _File PDF tersimpan di: {output_path}_"
+
+            await update.message.reply_text(msg, parse_mode="Markdown")
+            logger.info(f"User {update.effective_user.id} mencetak {num_sheets} lembar ke {target_printer}")
+
+        else:
+            # Gagal mencetak - laporkan detail kegagalan secara transparan
+            err_msg = (
+                f"❌ *GAGAL MENCETAK KE PRINTER!*{stage_note}\n"
+                f"━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🖨️ Printer: *{print_res['printer_name'] or target_printer}*\n"
+                f"⚠️ *Penyebab*: {print_res['error_detail'] or print_res['message']}\n"
+            )
+            if print_res.get("solutions"):
+                err_msg += "\n💡 *Langkah Perbaikan:*\n"
+                for sol in print_res["solutions"]:
+                    err_msg += f"• {sol}\n"
+
+            await update.message.reply_text(err_msg, parse_mode="Markdown")
+            logger.error(f"Gagal print: {print_res['error_detail']}")
+
+        # 4. Hapus file PDF jika konfigurasi auto-delete aktif
+        if cfg.get("AUTO_DELETE_PDF", False) and print_res["success"]:
+            try:
+                os.remove(output_path)
+            except OSError:
+                pass
+
+    except Exception as e:
+        logger.error(f"Error proses print: {e}", exc_info=True)
+        await status_msg.edit_text(
+            f"❌ Terjadi kesalahan saat memproses cetakan.\nError: `{str(e)}`",
+            parse_mode="Markdown",
+        )
+
+
+async def _process_send_pdf(update: Update, num_sheets: int, custom_date=None):
+    """Proses pembuatan PDF dan mengirimkan dokumen ke chat Telegram (hanya jika diminta lewat /unduh)."""
+    cfg = get_config()
+    p_date, e_date, is_override, _ = get_effective_dates(custom_date)
+    total_stickers = num_sheets * STICKERS_PER_PAGE
+
+    status_msg = await update.message.reply_text("⏳ Sedang menyiapkan file PDF...")
 
     try:
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -361,17 +493,15 @@ async def _process_print(update: Update, num_sheets: int, custom_date=None):
             expired_date=e_date,
         )
 
-        badge = "🔒 (Hardcoded / Testing)" if is_override else "🟢 (Otomatis)"
+        badge = "🔒 (Manual)" if is_override else "🟢 (Otomatis)"
         caption = (
-            f"✅ *Stiker Siap Cetak*{stage_note}\n"
+            f"📄 *File PDF Stiker Tanggal Produksi*\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
             f"📅 TGL PRODUKSI: *{format_date(p_date)}* {badge}\n"
-            f"📅 EXPIRED DATE: *{format_date(e_date)}*\n"
+            f"📅 EXPIRED DATE  : *{format_date(e_date)}*\n"
             f"📋 Jumlah: *{num_sheets} lembar* ({total_stickers} stiker)\n"
-            f"📄 Kertas: *F4* | Font: *Arial Bold 12pt*\n"
+            f"📄 Format Kertas: *F4 (21,59 × 33,02 cm)*"
         )
-        if cfg["ENV"] == "testing" and not cfg["AUTO_DELETE_PDF"]:
-            caption += f"\n💾 _File tersimpan di: {output_path}_"
 
         with open(output_path, "rb") as pdf_file:
             await update.message.reply_document(
@@ -383,26 +513,9 @@ async def _process_print(update: Update, num_sheets: int, custom_date=None):
 
         await status_msg.delete()
 
-        # Pembersihan file jika AUTO_DELETE_PDF aktif
-        if cfg.get("AUTO_DELETE_PDF", False):
-            try:
-                os.remove(output_path)
-            except OSError:
-                pass
-        else:
-            logger.debug(f"DEBUG: File PDF dipertahankan di: {output_path}")
-
-        logger.info(
-            f"User {update.effective_user.id} mencetak {num_sheets} lembar "
-            f"({total_stickers} stiker) - Prod: {format_date(p_date)}"
-        )
-
     except Exception as e:
-        logger.error(f"Error generating PDF: {e}", exc_info=True)
-        await status_msg.edit_text(
-            f"❌ Terjadi kesalahan saat membuat PDF.\nError: `{str(e)}`",
-            parse_mode="Markdown",
-        )
+        logger.error(f"Error send pdf: {e}", exc_info=True)
+        await status_msg.edit_text(f"❌ Gagal membuat PDF: `{str(e)}`")
 
 
 async def post_init(application: Application):
@@ -410,9 +523,10 @@ async def post_init(application: Application):
     commands = [
         BotCommand("start", "Menu utama & status"),
         BotCommand("help", "Panduan lengkap"),
-        BotCommand("cetak", "Cetak stiker (contoh: /cetak 5)"),
-        BotCommand("info", "Info stage & tanggal aktif"),
-        BotCommand("settanggal", "Hardcode tanggal (debugging)"),
+        BotCommand("cetak", "Cetak langsung ke printer (contoh: /cetak 5)"),
+        BotCommand("unduh", "Unduh file PDF stiker (contoh: /unduh 1)"),
+        BotCommand("info", "Info status printer & tanggal"),
+        BotCommand("settanggal", "Kunci tanggal produksi sementara"),
         BotCommand("resettanggal", "Reset ke tanggal otomatis"),
     ]
     await application.bot.set_my_commands(commands)
@@ -422,21 +536,29 @@ def main():
     """Menjalankan Telegram Bot."""
     cfg = get_config()
     token = cfg.get("TELEGRAM_BOT_TOKEN")
+    target_printer = cfg.get("PRINTER_NAME") or get_default_printer_name()
+    diag = get_printer_diagnostics(target_printer)
 
-    print("=" * 60)
-    print(f"🤖 Bot Stiker Tanggal Produksi")
+    print("=" * 65)
+    print("🤖 Bot Stiker Tanggal Produksi (Direct Printer Integration)")
     print(f"🏢 STAGE AKTIF: {cfg['ENV'].upper()}")
+    print(f"🖨️  PRINTER DEFAULT: {target_printer}")
+    if diag["is_ready"]:
+        print(f"⚡ STATUS PRINTER: 🟢 Siap Mencetak (Online)")
+    else:
+        print(f"⚡ STATUS PRINTER: 🔴 PERINGATAN ({'; '.join(diag['issues'])})")
+    print(f"📄 UKURAN KERTAS: F4 (Folio 21.59 x 33.02 cm)")
     print(f"📁 Output Folder: {cfg['OUTPUT_DIR']}")
     print(f"🗑️  Auto Delete: {cfg['AUTO_DELETE_PDF']}")
     print(f"🕐 Timezone: {cfg['TIMEZONE']}")
     
     p_date, e_date, is_override, desc = get_effective_dates()
     if is_override:
-        print(f"🔒 TANGGAL PRODUKSI (HARDCODED): {format_date(p_date)} ({desc})")
+        print(f"🔒 TANGGAL PRODUKSI: {format_date(p_date)} ({desc})")
     else:
         print(f"📅 TANGGAL PRODUKSI: {format_date(p_date)} (Otomatis)")
-    print(f"📅 TANGGAL EXPIRED: {format_date(e_date)}")
-    print("=" * 60)
+    print(f"📅 TANGGAL EXPIRED : {format_date(e_date)}")
+    print("=" * 65)
 
     if token in ("YOUR_BOT_TOKEN_HERE", "YOUR_TEST_BOT_TOKEN_HERE", "YOUR_PROD_BOT_TOKEN_HERE", ""):
         token_var = "PROD_BOT_TOKEN" if cfg["IS_PRODUCTION"] else "TEST_BOT_TOKEN"
@@ -460,6 +582,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("info", info_command))
     app.add_handler(CommandHandler("cetak", cetak_command))
+    app.add_handler(CommandHandler("unduh", unduh_command))
     app.add_handler(CommandHandler("settanggal", set_tanggal_command))
     app.add_handler(CommandHandler("resettanggal", reset_tanggal_command))
 

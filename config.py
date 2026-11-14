@@ -20,10 +20,25 @@ IS_PRODUCTION = False  # Ubah ke True untuk Production, False untuk Testing
 # ==============================================================
 # 2. FITUR HARDCODE TANGGAL PRODUKSI (MANUAL OVERRIDE)
 # --------------------------------------------------------------
-# Nilai hardcode yang telah Anda atur (dipertahankan):
+# Toggle Manual / Otomatis (Boolean):
+# True  = Menggunakan tanggal manual dari MANUAL_PRODUCTION_DATE & MANUAL_EXPIRED_DATE
+# False = Otomatis menggunakan tanggal real-time (hari ini & +1 tahun ke depan)
 # ==============================================================
-MANUAL_PRODUCTION_DATE = "2026-12-27"
-MANUAL_EXPIRED_DATE = "2027-12-27"
+IsDateOverride = False  # Ubah ke False jika ingin otomatis real-time
+
+# Nilai hardcode yang telah Anda atur (dipertahankan):
+# Catatan: Nilai di bawah hanya digunakan jika IsDateOverride bernilai True.
+MANUAL_PRODUCTION_DATE = "2026-12-25"
+MANUAL_EXPIRED_DATE = "2027-12-26"
+
+# ==============================================================
+# 2B. KONFIGURASI PRINTER (win32print)
+# --------------------------------------------------------------
+# Nama printer yang digunakan untuk mencetak langsung.
+# Set None untuk otomatis menggunakan Default Printer Windows.
+# Contoh: None atau "EPSON L360 Series"
+# ==============================================================
+PRINTER_NAME = None
 
 # ==============================================================
 # 3. LOADER DATA KREDENSIAL & SENSITIF (.env)
@@ -129,6 +144,8 @@ def get_config() -> dict:
     cfg = ENV_CONFIGS[env].copy()
     cfg["ENV"] = env
     cfg["IS_PRODUCTION"] = bool(IS_PRODUCTION)
+    cfg["IsDateOverride"] = bool(IsDateOverride)
+    cfg["PRINTER_NAME"] = PRINTER_NAME
     cfg["MANUAL_PRODUCTION_DATE"] = MANUAL_PRODUCTION_DATE
     cfg["MANUAL_EXPIRED_DATE"] = MANUAL_EXPIRED_DATE
     cfg["AUTHORIZED_USER_IDS"] = get_secret("AUTHORIZED_USER_IDS", "")
