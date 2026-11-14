@@ -1,0 +1,161 @@
+"""
+Konfigurasi Aplikasi - Stiker Tanggal Produksi
+
+Mendukung stage 'testing' (debugging) dan 'production'.
+Toggle environment menggunakan BOOLEAN (True/False) untuk meminimalisir typo.
+Data sensitif & kredensial disimpan terpisah pada folder credentials/.env
+"""
+
+import os
+from datetime import datetime, date
+
+# ==============================================================
+# 1. TOGGLE ENVIRONMENT (BOOLEAN)
+# --------------------------------------------------------------
+# True  = PRODUCTION (Operasional resmi)
+# False = TESTING    (Debugging / Pengembangan)
+# ==============================================================
+IS_PRODUCTION = False  # Ubah ke True untuk Production, False untuk Testing
+
+# ==============================================================
+# 2. FITUR HARDCODE TANGGAL PRODUKSI (MANUAL OVERRIDE)
+# --------------------------------------------------------------
+# Nilai hardcode yang telah Anda atur (dipertahankan):
+# ==============================================================
+MANUAL_PRODUCTION_DATE = "2026-12-27"
+MANUAL_EXPIRED_DATE = "2027-12-27"
+
+# ==============================================================
+# 3. LOADER DATA KREDENSIAL & SENSITIF (.env)
+# ==============================================================
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+def _load_env_file(filepath: str) -> dict:
+    """Membaca file format .env secara manual tanpa dependensi eksternal."""
+    env_vars = {}
+    if not os.path.isfile(filepath):
+        return env_vars
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip().strip("\"'")
+                    env_vars[key] = val
+    except Exception as e:
+        print(f"⚠️ Gagal membaca {filepath}: {e}")
+    return env_vars
+
+# Prioritas pencarian file kredensial:
+# 1. credentials/.env (folder terpisah)
+# 2. .env (root workspace)
+_CREDENTIALS_PATHS = [
+    os.path.join(BASE_DIR, "credentials", ".env"),
+    os.path.join(BASE_DIR, ".env"),
+]
+
+_SECRETS = {}
+for p in _CREDENTIALS_PATHS:
+    if os.path.exists(p):
+        _SECRETS.update(_load_env_file(p))
+        break
+
+def get_secret(key: str, default: str = "") -> str:
+    """Mengambil nilai credential dari environment OS atau file .env."""
+    return os.getenv(key, _SECRETS.get(key, default))
+
+# ==============================================================
+# 4. KONFIGURASI PER STAGE (TESTING VS PRODUCTION)
+# ==============================================================
+ENV_CONFIGS = {
+    # ----------------------------------------------------------
+    # STAGE: TESTING (IS_PRODUCTION = False)
+    # ----------------------------------------------------------
+    "testing": {
+        # Bot token dibaca dari TEST_BOT_TOKEN di credentials/.env
+        "TELEGRAM_BOT_TOKEN": get_secret("TEST_BOT_TOKEN", "YOUR_TEST_BOT_TOKEN_HERE"),
+        
+        # Direktori output PDF testing
+        "OUTPUT_DIR": os.path.join(BASE_DIR, "output", "testing"),
+        
+        # File PDF dipertahankan agar bisa diinspeksi saat debugging
+        "AUTO_DELETE_PDF": False,
+        
+        # Mode debug: log lebih rinci
+        "DEBUG": True,
+        
+        # Bypass auth untuk kemudahan testing jika diinginkan
+        "BYPASS_AUTH": False,
+        
+        # Timezone default
+        "TIMEZONE": "Asia/Makassar",
+    },
+    
+    # ----------------------------------------------------------
+    # STAGE: PRODUCTION (IS_PRODUCTION = True)
+    # ----------------------------------------------------------
+    "production": {
+        # Bot token dibaca dari PROD_BOT_TOKEN di credentials/.env
+        "TELEGRAM_BOT_TOKEN": get_secret("PROD_BOT_TOKEN", "YOUR_PROD_BOT_TOKEN_HERE"),
+        
+        # Direktori output PDF production
+        "OUTPUT_DIR": os.path.join(BASE_DIR, "output"),
+        
+        # File PDF otomatis dibersihkan setelah terkirim
+        "AUTO_DELETE_PDF": True,
+        
+        # Mode non-debug
+        "DEBUG": False,
+        
+        # Wajib verifikasi akun terdaftar
+        "BYPASS_AUTH": False,
+        
+        # Timezone default
+        "TIMEZONE": "Asia/Makassar",
+    },
+}
+
+# ==============================================================
+# 5. GETTER CONFIG AKTIF
+# ==============================================================
+def get_config() -> dict:
+    """Mengambil konfigurasi aktif berdasarkan boolean IS_PRODUCTION."""
+    env = "production" if bool(IS_PRODUCTION) else "testing"
+    
+    cfg = ENV_CONFIGS[env].copy()
+    cfg["ENV"] = env
+    cfg["IS_PRODUCTION"] = bool(IS_PRODUCTION)
+    cfg["MANUAL_PRODUCTION_DATE"] = MANUAL_PRODUCTION_DATE
+    cfg["MANUAL_EXPIRED_DATE"] = MANUAL_EXPIRED_DATE
+    cfg["AUTHORIZED_USER_IDS"] = get_secret("AUTHORIZED_USER_IDS", "")
+    
+    # Pastikan direktori output ada
+    os.makedirs(cfg["OUTPUT_DIR"], exist_ok=True)
+    return cfg
+
+
+def parse_date_str(date_input) -> datetime:
+    """Helper untuk parsing format tanggal string ke datetime."""
+    if date_input is None:
+        return None
+    if isinstance(date_input, datetime):
+        return date_input
+    if isinstance(date_input, date):
+        return datetime.combine(date_input, datetime.min.time())
+    
+    date_str = str(date_input).strip()
+    formats = [
+        "%d-%m-%Y", "%Y-%m-%d",
+        "%d/%m/%Y", "%Y/%m/%d",
+        "%d %b %Y", "%d %B %Y",
+    ]
+    for fmt in formats:
+        try:
+            return datetime.strptime(date_str, fmt)
+        except ValueError:
+            continue
+    raise ValueError(f"Format tanggal tidak dikenali: '{date_str}'. Gunakan format DD-MM-YYYY atau YYYY-MM-DD.")
