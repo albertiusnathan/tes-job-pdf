@@ -7,7 +7,6 @@ credentials/
 .env
 *.env
 authorized_users.md
-README.md
 
 # ==============================================================
 # OUTPUT PDF & LOGS
