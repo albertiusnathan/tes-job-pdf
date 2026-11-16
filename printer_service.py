@@ -1,7 +1,11 @@
 """
 Printer Service - Integrasi Cetak Otomatis Windows (win32print)
-Menangani pengiriman file PDF langsung ke Default Printer dengan ukuran kertas F4.
-Dilengkapi pengecekan status printer & diagnostik kegagalan (kertas habis, tinta habis, offline, dll).
+Menangani pengiriman file PDF langsung ke Default Printer dengan dukungan berbagai ukuran kertas
+(F4, A4, Letter, Legal, A3, A5, Custom).
+Dilengkapi:
+- Pengecekan status printer & diagnostik kegagalan fisik (kertas habis, tinta habis, offline, dll).
+- Konfigurasi DevMode Windows per ukuran dokumen dan jumlah copy.
+- Integrasi otomatis dengan Logging Service untuk mencatat riwayat print & error.
 """
 
 import os
@@ -10,6 +14,9 @@ import logging
 import win32print
 import win32api
 import win32con
+
+from logger_service import log_print_job, log_app_error
+from document_service import get_paper_spec
 
 logger = logging.getLogger("PrinterService")
 
@@ -31,15 +38,15 @@ PRINTER_STATUS_MAP = {
     ),
     win32print.PRINTER_STATUS_PAPER_OUT: (
         "Kertas di tray printer habis (Paper Out)!",
-        "Masukkan kertas F4 (Folio) ke dalam tray printer."
+        "Masukkan kertas ke dalam tray printer sesuai ukuran yang diminta."
     ),
     win32print.PRINTER_STATUS_MANUAL_FEED: (
         "Printer menunggu pengisian kertas manual",
-        "Masukkan kertas F4 ke feeder manual printer."
+        "Masukkan kertas ke feeder manual printer."
     ),
     win32print.PRINTER_STATUS_PAPER_PROBLEM: (
         "Masalah pada penarikan kertas",
-        "Ratakan tumpukan kertas F4 dan pastikan pemandu kertas terpasang pas."
+        "Ratakan tumpukan kertas dan pastikan pemandu kertas terpasang pas."
     ),
     win32print.PRINTER_STATUS_OFFLINE: (
         "Printer OFFLINE (mati atau kabel USB terlepas)!",
@@ -67,7 +74,7 @@ PRINTER_STATUS_MAP = {
     ),
     win32print.PRINTER_STATUS_USER_INTERVENTION: (
         "Printer memerlukan tindakan fisik pengguna (User Intervention)!",
-        "Periksa lampu merah/indikator tombol pada printer EPSON L360."
+        "Periksa lampu merah/indikator tombol pada printer."
     ),
     win32print.PRINTER_STATUS_OUT_OF_MEMORY: (
         "Memori buffer printer penuh",
@@ -91,6 +98,7 @@ def get_default_printer_name() -> str:
         return win32print.GetDefaultPrinter()
     except Exception as e:
         logger.error(f"Gagal mendeteksi default printer: {e}")
+        log_app_error("PRINTER_SERVICE", f"Gagal mendeteksi default printer: {e}")
         return ""
 
 
@@ -107,10 +115,12 @@ def get_printer_diagnostics(printer_name: str) -> dict:
     try:
         hPrinter = win32print.OpenPrinter(printer_name)
     except Exception as e:
+        err = f"Tidak dapat mengakses printer '{printer_name}': {str(e)}"
+        log_app_error("PRINTER_SERVICE", err)
         return {
             "is_ready": False,
             "status_code": -1,
-            "issues": [f"Tidak dapat mengakses printer '{printer_name}': {str(e)}"],
+            "issues": [err],
             "solutions": ["Pastikan driver printer terinstall dan printer terhubung ke komputer."],
             "job_count": 0,
         }
@@ -142,6 +152,7 @@ def get_printer_diagnostics(printer_name: str) -> dict:
 
     except Exception as e:
         issues.append(f"Gagal membaca status printer: {str(e)}")
+        log_app_error("PRINTER_SERVICE", f"Gagal membaca GetPrinter/EnumJobs: {e}")
     finally:
         win32print.ClosePrinter(hPrinter)
 
@@ -150,70 +161,135 @@ def get_printer_diagnostics(printer_name: str) -> dict:
         "is_ready": is_ready,
         "status_code": raw_status,
         "issues": issues,
-        "solutions": list(dict.fromkeys(solutions)),  # Unik tanpa duplikat
+        "solutions": list(dict.fromkeys(solutions)),
         "job_count": job_count,
     }
 
 
-def set_printer_f4_devmode(printer_name: str):
+def set_printer_devmode(
+    printer_name: str,
+    paper_size_key: str = "F4",
+    copies: int = 1,
+):
     """
-    Mengatur konfigurasi DevMode printer ke ukuran kertas F4 (Folio 215.9 x 330.2 mm).
+    Mengatur konfigurasi DevMode printer sesuai ukuran kertas yang diminta dan jumlah salinan (copies).
     """
+    spec = get_paper_spec(paper_size_key)
     try:
         hPrinter = win32print.OpenPrinter(printer_name)
         info = win32print.GetPrinter(hPrinter, 2)
         devmode = info.get("pDevMode")
 
         if devmode:
-            # Atur ke DMPAPER_FOLIO (14 = 8.5 x 13 in = 215.9 x 330.2 mm = F4)
-            devmode.PaperSize = win32con.DMPAPER_FOLIO
-            devmode.PaperWidth = 2159   # 215.9 mm (dalam persepuluh milimeter)
-            devmode.PaperLength = 3302  # 330.2 mm (dalam persepuluh milimeter)
-            devmode.Fields |= (
+            # Paper size code
+            devmode.PaperSize = spec.get("dmpaper", win32con.DMPAPER_FOLIO)
+            # Width & length dalam persepuluh milimeter (0.1 mm)
+            devmode.PaperWidth = int(spec["width_mm"] * 10)
+            devmode.PaperLength = int(spec["length_mm"] * 10)
+
+            fields = (
                 win32con.DM_PAPERSIZE
                 | win32con.DM_PAPERWIDTH
                 | win32con.DM_PAPERLENGTH
             )
-            # Update DocumentProperties di memori
+
+            if copies > 1:
+                devmode.Copies = int(copies)
+                fields |= win32con.DM_COPIES
+
+            devmode.Fields |= fields
+
             win32print.DocumentProperties(
                 0, hPrinter, printer_name, devmode, devmode,
                 win32con.DM_IN_BUFFER | win32con.DM_OUT_BUFFER
             )
-            logger.info(f"DevMode F4 diaplikasikan pada printer '{printer_name}'")
+            logger.info(
+                f"DevMode applied: Paper={spec['name']} ({spec['width_mm']}x{spec['length_mm']}mm), "
+                f"Copies={copies} on '{printer_name}'"
+            )
         win32print.ClosePrinter(hPrinter)
     except Exception as e:
-        logger.warning(f"Catatan penyesuaian DevMode F4 (opsional): {e}")
+        logger.warning(f"Catatan penyesuaian DevMode (opsional): {e}")
 
 
-def print_pdf_f4(pdf_path: str, printer_name: str = None) -> dict:
+def set_printer_f4_devmode(printer_name: str):
+    """Fungsi kompatibilitas mundur untuk mengatur DevMode F4."""
+    set_printer_devmode(printer_name, paper_size_key="F4", copies=1)
+
+
+def print_document(
+    file_path: str,
+    printer_name: str = None,
+    paper_size_key: str = "F4",
+    copies: int = 1,
+    doc_type: str = "Dokumen",
+    user_id: int = 0,
+    username: str = "System",
+) -> dict:
     """
-    Mencetak file PDF secara langsung ke printer default dengan ukuran F4.
+    Mencetak dokumen apapun (PDF atau file yang didukung) ke printer dengan konfigurasi ukuran kertas & logging.
 
     Args:
-        pdf_path: Path absolut file PDF yang akan dicetak.
+        file_path: Path absolut file yang akan dicetak.
         printer_name: Nama printer tujuan. Jika None, otomatis menggunakan default printer.
+        paper_size_key: Kode ukuran kertas (F4, A4, Letter, Legal, A3, A5).
+        copies: Jumlah copy / salinan.
+        doc_type: Deskripsi jenis dokumen untuk pencatatan log.
+        user_id: ID Telegram pemohon.
+        username: Nama Telegram pemohon.
 
     Returns:
         dict dengan informasi status, error (jika ada), dan solusi.
     """
-    if not os.path.exists(pdf_path):
+    file_name = os.path.basename(file_path)
+    paper_spec = get_paper_spec(paper_size_key)
+    paper_name = paper_spec["name"]
+
+    if not os.path.exists(file_path):
+        err_detail = f"File '{file_path}' tidak ditemukan di sistem."
+        log_print_job(
+            user_id=user_id,
+            username=username,
+            file_name=file_name,
+            file_path=file_path,
+            doc_type=doc_type,
+            paper_size=paper_name,
+            copies=copies,
+            printer_name=printer_name or "N/A",
+            success=False,
+            error_detail=err_detail,
+        )
         return {
             "success": False,
             "printer_name": "",
-            "paper_size": "F4 (Folio)",
-            "message": "File PDF tidak ditemukan.",
-            "error_detail": f"Path '{pdf_path}' tidak ada di sistem.",
+            "paper_size": paper_name,
+            "message": "File tidak ditemukan.",
+            "error_detail": err_detail,
             "solutions": [],
         }
 
     # 1. Tentukan Printer Tujuan (Default Printer)
     target_printer = printer_name or get_default_printer_name()
     if not target_printer:
+        err_detail = "Tidak ada printer default yang terdeteksi di Windows."
+        log_print_job(
+            user_id=user_id,
+            username=username,
+            file_name=file_name,
+            file_path=file_path,
+            doc_type=doc_type,
+            paper_size=paper_name,
+            copies=copies,
+            printer_name="N/A",
+            success=False,
+            error_detail=err_detail,
+        )
+        log_app_error("PRINTER_SERVICE", err_detail, user_id=user_id)
         return {
             "success": False,
             "printer_name": "",
-            "paper_size": "F4 (Folio)",
-            "message": "Tidak ada printer default yang terdeteksi di Windows.",
+            "paper_size": paper_name,
+            "message": err_detail,
             "error_detail": "Windows tidak memiliki Default Printer.",
             "solutions": ["Buka menu Windows Settings -> Printers & Scanners, lalu tentukan Default Printer."],
         }
@@ -222,22 +298,34 @@ def print_pdf_f4(pdf_path: str, printer_name: str = None) -> dict:
     diag_before = get_printer_diagnostics(target_printer)
     if not diag_before["is_ready"]:
         error_msg = "; ".join(diag_before["issues"])
+        log_print_job(
+            user_id=user_id,
+            username=username,
+            file_name=file_name,
+            file_path=file_path,
+            doc_type=doc_type,
+            paper_size=paper_name,
+            copies=copies,
+            printer_name=target_printer,
+            success=False,
+            error_detail=f"Pre-check failed: {error_msg}",
+        )
+        log_app_error("PRINTER_SERVICE", f"Pre-check printer '{target_printer}' tidak siap: {error_msg}", user_id=user_id)
         return {
             "success": False,
             "printer_name": target_printer,
-            "paper_size": "F4 (Folio)",
+            "paper_size": paper_name,
             "message": f"Printer '{target_printer}' tidak siap mencetak.",
             "error_detail": error_msg,
             "solutions": diag_before["solutions"],
         }
 
-    # 3. Terapkan Pengaturan Kertas F4 pada Printer
-    set_printer_f4_devmode(target_printer)
+    # 3. Terapkan Pengaturan Kertas pada DevMode Printer
+    set_printer_devmode(target_printer, paper_size_key=paper_size_key, copies=copies)
 
     # 4. Eksekusi Pencetakan ke Windows Spooler
-    abs_path = os.path.abspath(pdf_path)
+    abs_path = os.path.abspath(file_path)
     try:
-        # Gunakan ShellExecute "printto" untuk mencetak langsung ke printer yang dituju
         ret = win32api.ShellExecute(
             0,
             "printto",
@@ -246,47 +334,120 @@ def print_pdf_f4(pdf_path: str, printer_name: str = None) -> dict:
             ".",
             0  # SW_HIDE
         )
-        # Jika nilai kembalian > 32 berarti pemanggilan API Windows berhasil dieksekusi
         if ret <= 32:
+            err_msg = f"Gagal mengeksekusi print command (Error Code: {ret})."
+            log_print_job(
+                user_id=user_id,
+                username=username,
+                file_name=file_name,
+                file_path=file_path,
+                doc_type=doc_type,
+                paper_size=paper_name,
+                copies=copies,
+                printer_name=target_printer,
+                success=False,
+                error_detail=err_msg,
+            )
+            log_app_error("PRINTER_SERVICE", f"ShellExecute error code {ret} saat mencetak {file_name}", user_id=user_id)
             return {
                 "success": False,
                 "printer_name": target_printer,
-                "paper_size": "F4 (Folio)",
-                "message": f"Gagal mengeksekusi print command (Error Code: {ret}).",
+                "paper_size": paper_name,
+                "message": err_msg,
                 "error_detail": "Sistem Windows gagal meneruskan file ke aplikasi pencetak.",
                 "solutions": ["Pastikan ada pembaca PDF bawaan Windows atau coba print manual sekali."],
             }
     except Exception as e:
+        err_msg = f"Terjadi exception saat mengirim file ke spooler: {str(e)}"
+        log_print_job(
+            user_id=user_id,
+            username=username,
+            file_name=file_name,
+            file_path=file_path,
+            doc_type=doc_type,
+            paper_size=paper_name,
+            copies=copies,
+            printer_name=target_printer,
+            success=False,
+            error_detail=err_msg,
+        )
+        log_app_error("PRINTER_SERVICE", err_msg, user_id=user_id, exc_info=True)
         return {
             "success": False,
             "printer_name": target_printer,
-            "paper_size": "F4 (Folio)",
+            "paper_size": paper_name,
             "message": "Terjadi error saat mengirim file ke spooler printer.",
             "error_detail": str(e),
             "solutions": ["Periksa apakah antrean printer sedang terblokir."],
         }
 
     # 5. Monitoring Antrean Cetak & Deteksi Kegagalan Seketika (Post-print check)
-    time.sleep(2.0)  # Beri waktu spooler memproses job
+    time.sleep(2.0)
     diag_after = get_printer_diagnostics(target_printer)
 
     if not diag_after["is_ready"]:
         error_msg = "; ".join(diag_after["issues"])
+        log_print_job(
+            user_id=user_id,
+            username=username,
+            file_name=file_name,
+            file_path=file_path,
+            doc_type=doc_type,
+            paper_size=paper_name,
+            copies=copies,
+            printer_name=target_printer,
+            success=False,
+            error_detail=f"Post-check alert: {error_msg}",
+        )
+        log_app_error("PRINTER_SERVICE", f"Post-check error '{target_printer}': {error_msg}", user_id=user_id)
         return {
             "success": False,
             "printer_name": target_printer,
-            "paper_size": "F4 (Folio)",
+            "paper_size": paper_name,
             "message": f"Job terkirim tetapi printer mengalami kendala: {error_msg}",
             "error_detail": error_msg,
             "solutions": diag_after["solutions"],
         }
 
     # Berhasil terkirim dan diterima antrean printer
+    log_print_job(
+        user_id=user_id,
+        username=username,
+        file_name=file_name,
+        file_path=file_path,
+        doc_type=doc_type,
+        paper_size=paper_name,
+        copies=copies,
+        printer_name=target_printer,
+        success=True,
+        error_detail=f"Berhasil dikirim ke {target_printer}",
+    )
     return {
         "success": True,
         "printer_name": target_printer,
-        "paper_size": "F4 (Folio 215.9 x 330.2 mm)",
+        "paper_size": f"{paper_name} ({paper_spec['desc']})",
         "message": f"File berhasil dikirim ke printer '{target_printer}'.",
         "error_detail": None,
         "solutions": [],
     }
+
+
+def print_pdf_f4(
+    pdf_path: str,
+    printer_name: str = None,
+    user_id: int = 0,
+    username: str = "System",
+    copies: int = 1,
+) -> dict:
+    """
+    Fungsi kompatibilitas mundur: mencetak stiker PDF secara langsung dengan ukuran F4.
+    """
+    return print_document(
+        file_path=pdf_path,
+        printer_name=printer_name,
+        paper_size_key="F4",
+        copies=copies,
+        doc_type="Stiker Tanggal Produksi",
+        user_id=user_id,
+        username=username,
+    )

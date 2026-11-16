@@ -44,6 +44,8 @@ PRINTER_NAME = None
 # 3. LOADER DATA KREDENSIAL & SENSITIF (.env)
 # ==============================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+LOG_DIR = os.path.join(BASE_DIR, "logs")
+TEMP_UPLOAD_DIR = os.path.join(BASE_DIR, "output", "uploads")
 
 def _load_env_file(filepath: str) -> dict:
     """Membaca file format .env secara manual tanpa dependensi eksternal."""
@@ -149,9 +151,13 @@ def get_config() -> dict:
     cfg["MANUAL_PRODUCTION_DATE"] = MANUAL_PRODUCTION_DATE
     cfg["MANUAL_EXPIRED_DATE"] = MANUAL_EXPIRED_DATE
     cfg["AUTHORIZED_USER_IDS"] = get_secret("AUTHORIZED_USER_IDS", "")
+    cfg["LOG_DIR"] = LOG_DIR
+    cfg["TEMP_UPLOAD_DIR"] = TEMP_UPLOAD_DIR
     
-    # Pastikan direktori output ada
+    # Pastikan direktori output dan log ada
     os.makedirs(cfg["OUTPUT_DIR"], exist_ok=True)
+    os.makedirs(LOG_DIR, exist_ok=True)
+    os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
     return cfg
 
 

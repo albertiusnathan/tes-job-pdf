@@ -12,6 +12,7 @@ authorized_users.md
 # OUTPUT PDF & LOGS
 # ==============================================================
 output/
+logs/
 *.pdf
 *.log
 
