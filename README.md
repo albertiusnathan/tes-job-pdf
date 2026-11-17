@@ -18,6 +18,11 @@ Bot Telegram untuk otomasi cetak stiker tanggal produksi (kertas F4, 72 label pe
   - **History File yang Diprint**: Mencatat detail setiap pencetakan (nama file, tipe dokumen, ukuran kertas, jumlah copy, nama printer, status sukses/gagal, dan pesan error) (`logs/print_history.log`).
   - **History Error Aplikasi**: Mencatat semua exception, kegagalan sensor printer, dan error sistem dengan stack trace lengkap (`logs/app_errors.log`).
   - Perintah langsung di Telegram untuk memantau log: `/riwayat`, `/logerror`, dan `/exportlogs`.
+- **Cetak Dokumen Terakhir Tanpa Upload Ulang (`/printlatest`)**: Jika proses pencetakan terakhir gagal (misal printer mati, offline, atau kehabisan kertas), pengguna dapat mencetak ulang dokumen tersebut kapan saja tanpa perlu mengunggah ulang file. Bot juga menyertakan tombol interaktif `[🔁 Cetak Ulang Dokumen Terakhir]` pada pesan error.
+- **Riwayat File Dokumen (`/filehistory`)**: Menampilkan daftar nama file dan waktu cetak secara rapi. Pengguna dapat langsung mencetak ulang file apapun dari riwayat cukup dengan menekan tombol nomor urutan dokumen atau mengetik `/printfile <nomor>`.
+- **Pembersihan Riwayat (`/clearhistory`)**:
+  - **Otomatis**: Seluruh riwayat dan file fisik yang berusia lebih dari 7 hari otomatis dibersihkan oleh sistem sesuai urutan kronologis untuk menjaga ruang penyimpanan tetap bersih.
+  - **By Input (Manual)**: Pengguna dapat menghapus riwayat berdasarkan nomor urutan (order), contoh: `/clearhistory 1`, range `/clearhistory 1-10`, daftar `/clearhistory 1, 3, 5`, atau seluruhnya `/clearhistory all`. File fisik dokumen terkait di server langsung dihapus dari disk.
 - **Cetak Stiker Tanggal Produksi**:
   - Ukuran kertas F4 (Folio), 3 kolom × 24 baris = 72 stiker/lembar (ukuran label: 6,8 cm × 1,3 cm).
   - Format: `TGL PRODUKSI : DD MMM YYYY` dan `EXPIRED DATE  : DD MMM YYYY`.
@@ -92,7 +97,11 @@ PRINTER_NAME = None
 | `/cetak <jumlah> <tgl>` | Cetak stiker dengan tanggal kustom (contoh: `/cetak 5 12-12-2012`) |
 | `/cetakfile` | Panduan mencetak dokumen / gambar lain & pilihan ukuran |
 | `/unduh <jumlah> [tgl]` | Unduh file PDF stiker ke chat Telegram tanpa mencetak |
-| `/riwayat [n]` | Lihat 5 (atau `n`) riwayat pencetakan terakhir |
+| `/printlatest` | **Cetak ulang dokumen terakhir tanpa perlu upload file** |
+| `/filehistory` | **Tampilkan riwayat file & cetak file dari history** |
+| `/printfile <nomor>` | **Cetak file tertentu dari history (contoh: `/printfile 1`)** |
+| `/clearhistory <urutan>` | **Hapus riwayat file (contoh: `/clearhistory 1-10` atau `all`)** |
+| `/riwayat [n]` | Lihat riwayat log pencetakan teknis |
 | `/logerror [n]` | Lihat catatan error sistem aplikasi terbaru |
 | `/exportlogs` | Ekspor dan unduh semua file log (.log) ke chat |
 | `/info` | Periksa status koneksi printer, stage, dan tanggal aktif |

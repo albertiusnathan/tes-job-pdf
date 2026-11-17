@@ -46,6 +46,8 @@ PRINTER_NAME = None
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(BASE_DIR, "logs")
 TEMP_UPLOAD_DIR = os.path.join(BASE_DIR, "output", "uploads")
+HISTORY_DIR = os.path.join(BASE_DIR, "output", "history")
+HISTORY_RETENTION_DAYS = 7
 
 def _load_env_file(filepath: str) -> dict:
     """Membaca file format .env secara manual tanpa dependensi eksternal."""
@@ -153,11 +155,14 @@ def get_config() -> dict:
     cfg["AUTHORIZED_USER_IDS"] = get_secret("AUTHORIZED_USER_IDS", "")
     cfg["LOG_DIR"] = LOG_DIR
     cfg["TEMP_UPLOAD_DIR"] = TEMP_UPLOAD_DIR
+    cfg["HISTORY_DIR"] = HISTORY_DIR
+    cfg["HISTORY_RETENTION_DAYS"] = HISTORY_RETENTION_DAYS
     
     # Pastikan direktori output dan log ada
     os.makedirs(cfg["OUTPUT_DIR"], exist_ok=True)
     os.makedirs(LOG_DIR, exist_ok=True)
     os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
+    os.makedirs(HISTORY_DIR, exist_ok=True)
     return cfg
 
 

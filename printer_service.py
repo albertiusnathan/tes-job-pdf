@@ -140,7 +140,8 @@ def get_printer_diagnostics(printer_name: str) -> dict:
         jobs = win32print.EnumJobs(hPrinter, 0, -1, 2)
         for job in jobs:
             j_status = job.get("Status", 0)
-            p_status_msg = job.get("pStatus", "").strip()
+            p_status = job.get("pStatus")
+            p_status_msg = p_status.strip() if isinstance(p_status, str) else ""
 
             if p_status_msg:
                 issues.append(f"Antrean Job #{job['JobId']}: {p_status_msg}")

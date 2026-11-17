@@ -10,6 +10,7 @@ Mendukung:
 import os
 import re
 import time
+import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 from telegram import (
@@ -50,6 +51,7 @@ from logger_service import (
     get_recent_logs,
     get_all_log_paths,
 )
+import history_service
 
 # Ambil config aktif saat startup
 CFG = get_config()
@@ -281,11 +283,13 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📌 *1. Cetak Cepat Stiker Produksi:*\n"
         f"• Ketik angka (misal `5`) untuk langsung cetak 5 lembar F4\n"
         f"• Perintah cetak: `/cetak 5` atau `/cetak 5 12-12-2012`\n\n"
-        f"📄 *2. Cetak File Dokumen Lain:*\n"
-        f"• *Kirim file PDF atau Gambar* ke chat ini!\n"
-        f"• Anda bisa langsung atur ukuran kertasnya (*F4, A4, Letter, Legal, A5, A3*) dan jumlah copy.\n\n"
+        f"📄 *2. Cetak File Dokumen & Riwayat:*\n"
+        f"• *Kirim file PDF atau Gambar* ke chat untuk langsung dicetak.\n"
+        f"• `/printlatest` - Cetak ulang file terakhir tanpa upload file\n"
+        f"• `/filehistory` - Lihat daftar riwayat file & cetak dari history\n"
+        f"• `/clearhistory` - Hapus riwayat (otomatis > 7 hari / by input 1-10)\n\n"
         f"📊 *3. Fitur Logging & Status:*\n"
-        f"• `/riwayat` - Cek 5 riwayat pencetakan terakhir\n"
+        f"• `/riwayat` - Cek riwayat log teknis printer\n"
         f"• `/logerror` - Cek riwayat error aplikasi\n"
         f"• `/exportlogs` - Unduh file log aplikasi\n"
         f"• `/info` - Status koneksi & sensor printer\n"
@@ -318,12 +322,19 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "  - `A5`: 148,0 × 210,0 mm\n"
         "  - `A3`: 297,0 × 420,0 mm\n"
         "• Atur jumlah copy (1-50 lembar) lalu klik *Cetak Sekarang*.\n"
-        "• Bisa juga dengan caption, contoh kirim file dengan caption: `A4` atau `F4 2` (langsung cetak 2 lembar F4).\n\n"
-        "📊 *C. Monitoring & Riwayat (Logging):*\n"
-        "• `/riwayat` → Menampilkan 5 riwayat pencetakan terakhir\n"
+        "• Bisa juga dengan caption, contoh: `A4` atau `F4 2` (langsung cetak 2 lembar F4).\n\n"
+        "📁 *C. Riwayat File & Cetak Ulang (History):*\n"
+        "• `/printlatest` → Cetak ulang dokumen terakhir tanpa upload ulang (berguna jika cetak gagal)\n"
+        "• `/filehistory` → Tampilkan daftar file dokumen & waktu cetak\n"
+        "• `/printfile 1` → Cetak file dokumen nomor urut 1 dari history\n"
+        "• `/clearhistory 1-10` → Hapus riwayat file urutan 1 sampai 10 dan filenya\n"
+        "• `/clearhistory all` → Hapus semua riwayat file\n"
+        "  _(File riwayat juga otomatis dihapus berurutan setelah 7 hari)_\n\n"
+        "📊 *D. Monitoring & Riwayat Log Teknis:*\n"
+        "• `/riwayat` → Menampilkan riwayat log pencetakan teknis\n"
         "• `/logerror` → Menampilkan riwayat error aplikasi\n"
         "• `/exportlogs` → Ekspor dan unduh semua file log (.log)\n\n"
-        "⚙️ *D. Debugging Tanggal:*\n"
+        "⚙️ *E. Debugging Tanggal:*\n"
         "• `/settanggal 20-11-2026` → Kunci tanggal sementara\n"
         "• `/resettanggal` → Kembalikan ke otomatis\n"
         "• `/info` → Cek status printer fisik dan tanggal\n\n"
@@ -643,12 +654,72 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         status="SUCCESS",
     )
 
+    data = query.data
+
+    # ==========================================================
+    # ROUTING CALLBACK FITUR HISTORY, PRINT LATEST & CLEAR
+    # ==========================================================
+    if data == "reprint:latest":
+        await _handle_reprint_latest(update, context, message_to_edit=query.message)
+        return
+
+    elif data.startswith("print_order:"):
+        order_id = int(data.split(":", 1)[1])
+        job = history_service.get_job_by_order(order_id)
+        if not job:
+            await query.answer(f"⚠️ Dokumen #{order_id} tidak ditemukan di riwayat!", show_alert=True)
+            return
+        await _execute_history_job_print(update, context, job, order_id, message_to_edit=query.message)
+        return
+
+    elif data.startswith("hist_page:"):
+        page_num = int(data.split(":", 1)[1])
+        text, kb = build_file_history_view(page=page_num)
+        await query.edit_message_text(text, reply_markup=kb, parse_mode="Markdown")
+        return
+
+    elif data == "hist_info":
+        await query.answer("Navigasi halaman daftar file history", show_alert=False)
+        return
+
+    elif data == "hist_action:clear_menu":
+        await _show_clear_history_menu(query.message)
+        return
+
+    elif data.startswith("clear_hist:"):
+        spec = data.split(":", 1)[1]
+        all_hist = history_service.get_all_history()
+        orders = history_service.parse_order_input(spec, max_order=len(all_hist))
+        if not orders:
+            await query.answer("⚠️ Tidak ada riwayat yang cocok untuk dihapus.", show_alert=True)
+            return
+        res = history_service.delete_history_by_orders(orders)
+        file_list_str = "\n".join([f"• `{fname}`" for fname in res["deleted_files"][:10]])
+        if len(res["deleted_files"]) > 10:
+            file_list_str += f"\n• ...dan {len(res['deleted_files']) - 10} dokumen lainnya"
+
+        back_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📋 Kembali ke Daftar Riwayat", callback_data="hist_page:1")]
+        ])
+
+        await query.edit_message_text(
+            f"🗑️ *Riwayat Berhasil Dihapus!*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"Berhasil membersihkan: *{res['deleted_count']} dokumen*\n\n"
+            f"📄 *File yang dihapus:*\n{file_list_str}\n\n"
+            f"📊 *Sisa riwayat aktif*: {res['remaining_count']} dokumen",
+            reply_markup=back_kb,
+            parse_mode="Markdown",
+        )
+        return
+
+    # ==========================================================
+    # ROUTING CALLBACK PENDING FILE (DOKUMEN/GAMBAR BARU)
+    # ==========================================================
     pending = context.user_data.get("pending_file")
     if not pending or not os.path.isfile(pending.get("file_path", "")):
         await query.edit_message_text("⚠️ Sesi dokumen telah kedaluwarsa atau file sudah dibersihkan. Silakan kirim ulang filenya.")
         return
-
-    data = query.data
 
     if data.startswith("paper:"):
         new_paper = data.split(":", 1)[1]
@@ -740,9 +811,23 @@ async def _execute_file_print(
             username=username,
         )
 
+        # 3. Simpan ke sistem riwayat (history service)
+        history_entry = history_service.add_history_job(
+            file_path=prepared_path,
+            display_name=original_filename,
+            paper_size=paper_size_key,
+            copies=copies,
+            doc_type=f"{doc_desc} ({original_filename})",
+            printer_name=print_res.get("printer_name") or target_printer,
+            status="SUCCESS" if print_res["success"] else "FAILED",
+            user_id=user_id,
+            username=username,
+            error_detail=print_res.get("error_detail"),
+        )
+
         stage_note = f" [{cfg['ENV'].upper()}]" if cfg["ENV"] == "testing" else ""
 
-        # 3. Laporkan hasil cetak
+        # 4. Laporkan hasil cetak
         if print_res["success"]:
             msg = (
                 f"🖨️ *Dokumen Berhasil Dikirim ke Printer!*{stage_note}\n"
@@ -771,18 +856,21 @@ async def _execute_file_print(
                 for sol in print_res["solutions"]:
                     err_msg += f"• {sol}\n"
 
-            await status_message.edit_text(err_msg, parse_mode="Markdown")
+            err_msg += "\n💡 _Setelah memeriksa printer, Anda dapat mencetak ulang file ini tanpa upload lagi dengan menekan tombol di bawah atau ketik `/printlatest`._"
+
+            retry_kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔁 Cetak Ulang Dokumen Terakhir", callback_data="reprint:latest")]
+            ])
+
+            await status_message.edit_text(err_msg, reply_markup=retry_kb, parse_mode="Markdown")
             logger.error(f"Gagal cetak dokumen: {print_res['error_detail']}")
 
-        # 4. Bersihkan file temp upload jika auto delete aktif
-        if cfg.get("AUTO_DELETE_PDF", False) and print_res["success"]:
-            try:
-                if os.path.isfile(file_path):
-                    os.remove(file_path)
-                if os.path.isfile(ready_pdf_path):
-                    os.remove(ready_pdf_path)
-            except Exception:
-                pass
+        # 5. Bersihkan file temp upload mentah dari Telegram
+        try:
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+        except Exception:
+            pass
 
     except Exception as e:
         log_app_error("PROCESS_FILE_PRINT", f"Gagal memproses file {original_filename}: {e}", user_id=user_id, exc_info=True)
@@ -790,6 +878,393 @@ async def _execute_file_print(
             f"❌ Terjadi kesalahan saat memproses file dokumen.\nError: `{str(e)}`",
             parse_mode="Markdown",
         )
+
+
+# ==============================================================
+# FITUR HISTORY, PRINT LATEST & CLEAR HISTORY
+# ==============================================================
+
+def build_file_history_view(page: int = 1, page_size: int = 8):
+    """
+    Membuat antarmuka pesan daftar file history sesuai permintaan pengguna:
+    Hanya menampilkan nama file dan kapan job tersebut di-print, serta tombol cetak.
+    """
+    all_history = history_service.get_all_history()
+    if not all_history:
+        text = (
+            "📋 *DAFTAR FILE HISTORY*\n"
+            "━━━━━━━━━━━━━━━━━━━━━\n"
+            "Belum ada riwayat file yang tersimpan.\n"
+            "Kirim file dokumen (PDF/Gambar) ke bot untuk mulai mencetak!"
+        )
+        return text, None
+
+    total_items = len(all_history)
+    total_pages = max(1, (total_items + page_size - 1) // page_size)
+    page = max(1, min(page, total_pages))
+
+    start_idx = (page - 1) * page_size
+    end_idx = min(start_idx + page_size, total_items)
+    page_items = all_history[start_idx:end_idx]
+
+    text = (
+        f"📋 *DAFTAR FILE HISTORY* (Total: {total_items} Dokumen)\n"
+        f"━━━━━━━━━━━━━━━━━━━━━\n"
+    )
+
+    for item in page_items:
+        order_id = item.get("id")
+        fname = item.get("display_name") or item.get("file_name", "Dokumen")
+        ts = item.get("timestamp", "-")
+        # Format ringkas: nama file dan waktu print
+        text += f"*{order_id}.* `{fname}`\n   📅 {ts}\n"
+
+    text += (
+        "━━━━━━━━━━━━━━━━━━━━━\n"
+        "🖨️ *Cara Cetak Ulang Dokumen:*\n"
+        "• Tekan tombol nomor di bawah untuk langsung mencetak\n"
+        "• Atau ketik perintah: `/printfile <nomor>` (contoh: `/printfile 1`)\n"
+    )
+
+    buttons = []
+    row = []
+    for item in page_items:
+        order_id = item.get("id")
+        row.append(InlineKeyboardButton(f"🖨️ #{order_id}", callback_data=f"print_order:{order_id}"))
+        if len(row) == 4:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+
+    nav_row = []
+    if total_pages > 1:
+        if page > 1:
+            nav_row.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"hist_page:{page - 1}"))
+        nav_row.append(InlineKeyboardButton(f"📄 Hal {page}/{total_pages}", callback_data="hist_info"))
+        if page < total_pages:
+            nav_row.append(InlineKeyboardButton("Next ➡️", callback_data=f"hist_page:{page + 1}"))
+        buttons.append(nav_row)
+
+    buttons.append([
+        InlineKeyboardButton("🗑️ Hapus History", callback_data="hist_action:clear_menu"),
+        InlineKeyboardButton("🔄 Segarkan", callback_data=f"hist_page:{page}"),
+    ])
+
+    return text, InlineKeyboardMarkup(buttons)
+
+
+async def _handle_reprint_latest(update: Update, context: ContextTypes.DEFAULT_TYPE, message_to_edit=None):
+    """Mencetak ulang dokumen terakhir tanpa perlu upload ulang (Fitur 1)."""
+    user = update.effective_user
+    user_id = user.id if user else 0
+    username = user.username or (user.first_name if user else "User")
+    cfg = get_config()
+    target_printer = cfg.get("PRINTER_NAME") or get_default_printer_name()
+
+    job = history_service.get_latest_job(user_id=user_id)
+    if not job:
+        msg = "⚠️ Belum ada riwayat dokumen yang pernah dicetak."
+        if message_to_edit:
+            await message_to_edit.edit_text(msg)
+        else:
+            await update.effective_message.reply_text(msg)
+        return
+
+    file_path = job.get("file_path", "")
+    display_name = job.get("display_name") or job.get("file_name", "Dokumen")
+    paper_size = job.get("paper_size", "A4")
+    copies = job.get("copies", 1)
+    doc_type = job.get("doc_type", "Dokumen")
+
+    if not file_path or not os.path.isfile(file_path):
+        err = f"⚠️ File fisik untuk dokumen terakhir (`{display_name}`) sudah tidak ditemukan di server atau telah dibersihkan."
+        if message_to_edit:
+            await message_to_edit.edit_text(err, parse_mode="Markdown")
+        else:
+            await update.effective_message.reply_text(err, parse_mode="Markdown")
+        return
+
+    loading_text = (
+        f"⏳ Sedang mencetak ulang dokumen terakhir:\n"
+        f"📄 File: `{display_name}`\n"
+        f"🖨️ Printer: *{target_printer}*\n"
+        f"📐 Ukuran: *{paper_size}* ({copies} copy)..."
+    )
+
+    if message_to_edit:
+        status_msg = message_to_edit
+        await status_msg.edit_text(loading_text, parse_mode="Markdown")
+    else:
+        status_msg = await update.effective_message.reply_text(loading_text, parse_mode="Markdown")
+
+    print_res = print_document(
+        file_path=file_path,
+        printer_name=target_printer,
+        paper_size_key=paper_size,
+        copies=copies,
+        doc_type=f"Cetak Ulang - {doc_type}",
+        user_id=user_id,
+        username=username,
+    )
+
+    if print_res["success"]:
+        history_service.update_latest_job_status("SUCCESS", None)
+        await status_msg.edit_text(
+            f"🖨️ *Dokumen Terakhir Berhasil Dicetak Ulang!*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📄 File: `{display_name}`\n"
+            f"🖨️ Printer: *{print_res['printer_name']}*\n"
+            f"📐 Ukuran: *{paper_size}*\n"
+            f"📋 Jumlah: *{copies} copy*",
+            parse_mode="Markdown",
+        )
+        logger.info(f"User {user_id} berhasil cetak ulang dokumen terakhir: {display_name}")
+    else:
+        history_service.update_latest_job_status("FAILED", print_res.get("error_detail"))
+        retry_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔁 Coba Cetak Ulang Lagi", callback_data="reprint:latest")]
+        ])
+        err_msg = (
+            f"❌ *GAGAL MENCETAK ULANG DOKUMEN!*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📄 File: `{display_name}`\n"
+            f"🖨️ Printer: *{print_res['printer_name'] or target_printer}*\n"
+            f"⚠️ *Penyebab*: {print_res['error_detail'] or print_res['message']}\n"
+        )
+        if print_res.get("solutions"):
+            err_msg += "\n💡 *Langkah Perbaikan:*\n"
+            for sol in print_res["solutions"]:
+                err_msg += f"• {sol}\n"
+        err_msg += "\n_Tekan tombol di bawah untuk mencoba cetak ulang lagi setelah printer siap._"
+        await status_msg.edit_text(err_msg, reply_markup=retry_kb, parse_mode="Markdown")
+
+
+async def _execute_history_job_print(update: Update, context: ContextTypes.DEFAULT_TYPE, job: dict, order_id: int, message_to_edit=None):
+    """Mencetak dokumen tertentu dari riwayat berdasarkan nomor urutan (Fitur 2)."""
+    user = update.effective_user
+    user_id = user.id if user else 0
+    username = user.username or (user.first_name if user else "User")
+    cfg = get_config()
+    target_printer = cfg.get("PRINTER_NAME") or get_default_printer_name()
+
+    file_path = job.get("file_path", "")
+    display_name = job.get("display_name") or job.get("file_name", "Dokumen")
+    paper_size = job.get("paper_size", "A4")
+    copies = job.get("copies", 1)
+    doc_type = job.get("doc_type", "Dokumen")
+
+    if not file_path or not os.path.isfile(file_path):
+        err = f"⚠️ File fisik untuk #{order_id} (`{display_name}`) tidak ditemukan di server atau telah dibersihkan."
+        if message_to_edit:
+            await message_to_edit.edit_text(err, parse_mode="Markdown")
+        else:
+            await update.effective_message.reply_text(err, parse_mode="Markdown")
+        return
+
+    loading_text = (
+        f"⏳ Sedang mencetak dokumen #{order_id} dari history:\n"
+        f"📄 File: `{display_name}`\n"
+        f"🖨️ Printer: *{target_printer}*\n"
+        f"📐 Ukuran: *{paper_size}* ({copies} copy)..."
+    )
+
+    if message_to_edit:
+        status_msg = message_to_edit
+        await status_msg.edit_text(loading_text, parse_mode="Markdown")
+    else:
+        status_msg = await update.effective_message.reply_text(loading_text, parse_mode="Markdown")
+
+    print_res = print_document(
+        file_path=file_path,
+        printer_name=target_printer,
+        paper_size_key=paper_size,
+        copies=copies,
+        doc_type=f"Cetak History #{order_id} - {doc_type}",
+        user_id=user_id,
+        username=username,
+    )
+
+    if print_res["success"]:
+        await status_msg.edit_text(
+            f"🖨️ *Dokumen #{order_id} Berhasil Dicetak!*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📄 File: `{display_name}`\n"
+            f"🖨️ Printer: *{print_res['printer_name']}*\n"
+            f"📐 Ukuran: *{paper_size}*\n"
+            f"📋 Jumlah: *{copies} copy*",
+            parse_mode="Markdown",
+        )
+        logger.info(f"User {user_id} berhasil mencetak file history #{order_id}: {display_name}")
+    else:
+        retry_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"🔁 Coba Cetak #{order_id} Lagi", callback_data=f"print_order:{order_id}")]
+        ])
+        err_msg = (
+            f"❌ *GAGAL MENCETAK DOKUMEN #{order_id}!*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📄 File: `{display_name}`\n"
+            f"🖨️ Printer: *{print_res['printer_name'] or target_printer}*\n"
+            f"⚠️ *Penyebab*: {print_res['error_detail'] or print_res['message']}\n"
+        )
+        if print_res.get("solutions"):
+            err_msg += "\n💡 *Langkah Perbaikan:*\n"
+            for sol in print_res["solutions"]:
+                err_msg += f"• {sol}\n"
+        await status_msg.edit_text(err_msg, reply_markup=retry_kb, parse_mode="Markdown")
+
+
+async def _show_clear_history_menu(message):
+    """Menampilkan panduan dan tombol pilihan pembersihan riwayat."""
+    all_history = history_service.get_all_history()
+    total_items = len(all_history)
+    if not all_history:
+        await message.edit_text("ℹ️ Riwayat file sudah kosong. Tidak ada yang perlu dibersihkan.")
+        return
+
+    kb_rows = [
+        [InlineKeyboardButton("🗑️ Hapus Nomor 1 (Paling Lama)", callback_data="clear_hist:1")],
+    ]
+    if total_items >= 5:
+        kb_rows.append([InlineKeyboardButton("🗑️ Hapus 1-5", callback_data="clear_hist:1-5")])
+    if total_items >= 10:
+        kb_rows.append([InlineKeyboardButton("🗑️ Hapus 1-10", callback_data="clear_hist:1-10")])
+    kb_rows.append([InlineKeyboardButton("⚠️ Hapus Seluruh Riwayat (All)", callback_data="clear_hist:all")])
+    kb_rows.append([InlineKeyboardButton("🔙 Kembali ke Riwayat", callback_data="hist_page:1")])
+
+    kb = InlineKeyboardMarkup(kb_rows)
+    await message.edit_text(
+        f"🗑️ *PEMBERSIHAN RIWAYAT FILE (CLEAR HISTORY)*\n"
+        f"━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 Total tersimpan: *{total_items} dokumen*\n\n"
+        f"Gunakan perintah teks `/clearhistory <urutan>`:\n"
+        f"• `/clearhistory 1` → Hapus nomor urut 1\n"
+        f"• `/clearhistory 1-10` → Hapus nomor urut 1 sampai 10\n"
+        f"• `/clearhistory 1, 3, 5` → Hapus urutan 1, 3, dan 5\n"
+        f"• `/clearhistory all` → Hapus semua riwayat & filenya\n\n"
+        f"ℹ️ *Otomatis:* Riwayat & file > 7 hari otomatis dihapus sesuai urutan waktu.\n\n"
+        f"Atau pilih tombol aksi cepat:",
+        reply_markup=kb,
+        parse_mode="Markdown",
+    )
+
+
+@auth_check
+async def print_latest_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handler /printlatest - Mencetak ulang dokumen terakhir tanpa upload ulang (Fitur 1)."""
+    await _handle_reprint_latest(update, context)
+
+
+@auth_check
+async def file_history_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handler /filehistory - Menampilkan daftar file dan kapan di-print, serta tombol cetak (Fitur 2)."""
+    text, kb = build_file_history_view(page=1)
+    await update.message.reply_text(text, reply_markup=kb, parse_mode="Markdown")
+
+
+@auth_check
+async def print_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handler /printfile <nomor> - Mencetak file dokumen dari history berdasarkan nomor urutan (Fitur 2)."""
+    if not context.args or not context.args[0].isdigit():
+        await update.message.reply_text(
+            "❓ Masukkan nomor urutan file yang ingin dicetak dari history.\n\n"
+            "Contoh: `/printfile 1` atau `/printfile 5`\n"
+            "Ketik `/filehistory` untuk melihat daftar nomor dokumen.",
+            parse_mode="Markdown",
+        )
+        return
+
+    order_id = int(context.args[0])
+    job = history_service.get_job_by_order(order_id)
+    if not job:
+        await update.message.reply_text(
+            f"⚠️ Dokumen dengan nomor #{order_id} tidak ditemukan di history.\n"
+            "Ketik `/filehistory` untuk melihat daftar nomor yang tersedia.",
+            parse_mode="Markdown",
+        )
+        return
+
+    await _execute_history_job_print(update, context, job, order_id)
+
+
+@auth_check
+async def clear_history_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handler /clearhistory [urutan] - Menghapus riwayat dan file fisiknya (Fitur 3)."""
+    all_history = history_service.get_all_history()
+    total_items = len(all_history)
+
+    if not all_history:
+        await update.message.reply_text("ℹ️ Riwayat file sudah kosong. Tidak ada yang perlu dibersihkan.")
+        return
+
+    if not context.args:
+        # Tampilkan panduan dan tombol interaktif
+        kb_rows = [
+            [InlineKeyboardButton("🗑️ Hapus Nomor 1 (Paling Lama)", callback_data="clear_hist:1")],
+        ]
+        if total_items >= 5:
+            kb_rows.append([InlineKeyboardButton("🗑️ Hapus 1-5", callback_data="clear_hist:1-5")])
+        if total_items >= 10:
+            kb_rows.append([InlineKeyboardButton("🗑️ Hapus 1-10", callback_data="clear_hist:1-10")])
+        kb_rows.append([InlineKeyboardButton("⚠️ Hapus Seluruh Riwayat (All)", callback_data="clear_hist:all")])
+
+        kb = InlineKeyboardMarkup(kb_rows)
+
+        await update.message.reply_text(
+            f"🗑️ *PEMBERSIHAN RIWAYAT FILE (CLEAR HISTORY)*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📊 Total riwayat tersimpan: *{total_items} dokumen*\n\n"
+            f"Anda dapat menghapus riwayat berdasarkan nomor urutan (order):\n\n"
+            f"📌 *Contoh Penggunaan:*\n"
+            f"• `/clearhistory 1` → Hapus nomor urut 1\n"
+            f"• `/clearhistory 1-10` → Hapus urutan 1 sampai 10\n"
+            f"• `/clearhistory 1, 3, 5` → Hapus nomor 1, 3, dan 5\n"
+            f"• `/clearhistory all` → Hapus seluruh riwayat dan filenya\n\n"
+            f"ℹ️ *Pembersihan Otomatis:* File dan riwayat yang berusia lebih dari 7 hari otomatis dihapus oleh sistem sesuai urutan waktu.\n\n"
+            f"Atau pilih tombol aksi cepat di bawah:",
+            reply_markup=kb,
+            parse_mode="Markdown",
+        )
+        return
+
+    arg_input = " ".join(context.args)
+    orders = history_service.parse_order_input(arg_input, max_order=total_items)
+
+    if not orders:
+        await update.message.reply_text(
+            f"⚠️ Nomor urutan tidak valid atau di luar jangkauan (1-{total_items}).\n"
+            f"Contoh: `/clearhistory 1-5` atau `/clearhistory 1, 3`",
+            parse_mode="Markdown",
+        )
+        return
+
+    res = history_service.delete_history_by_orders(orders)
+    file_list_str = "\n".join([f"• `{fname}`" for fname in res["deleted_files"][:15]])
+    if len(res["deleted_files"]) > 15:
+        file_list_str += f"\n• ...dan {len(res['deleted_files']) - 15} dokumen lainnya"
+
+    await update.message.reply_text(
+        f"🗑️ *Riwayat Berhasil Dihapus!*\n"
+        f"━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Berhasil membersihkan: *{res['deleted_count']} dokumen*\n\n"
+        f"📄 *File yang dihapus:*\n"
+        f"{file_list_str}\n\n"
+        f"📊 *Sisa riwayat aktif*: {res['remaining_count']} dokumen",
+        parse_mode="Markdown",
+    )
+    logger.info(f"User {update.effective_user.id} menghapus {res['deleted_count']} entri riwayat ({arg_input})")
+
+
+async def auto_history_cleanup_task(interval_seconds: int = 3600):
+    """Background task untuk membersihkan riwayat & file > 7 hari secara berkala (Fitur 3)."""
+    while True:
+        try:
+            res = history_service.cleanup_old_history(days=7)
+            if res.get("deleted_count", 0) > 0:
+                logger.info(f"Auto-cleanup berkala: {res['deleted_count']} file lama (> 7 hari) berhasil dihapus.")
+        except Exception as e:
+            logger.error(f"Error pada auto_history_cleanup_task: {e}")
+        await asyncio.sleep(interval_seconds)
 
 
 # ==============================================================
@@ -929,7 +1404,21 @@ async def _process_print_to_printer(update: Update, num_sheets: int, custom_date
 
         await status_msg.delete()
 
-        # 3. Laporkan hasil cetak
+        # 3. Simpan ke sistem riwayat (history service)
+        history_service.add_history_job(
+            file_path=output_path,
+            display_name=f"Stiker Produksi ({num_sheets} lembar)",
+            paper_size="F4",
+            copies=num_sheets,
+            doc_type=f"Stiker Tanggal Produksi ({num_sheets} lembar)",
+            printer_name=print_res.get("printer_name") or target_printer,
+            status="SUCCESS" if print_res["success"] else "FAILED",
+            user_id=user_id,
+            username=username,
+            error_detail=print_res.get("error_detail"),
+        )
+
+        # 4. Laporkan hasil cetak
         if print_res["success"]:
             badge = "🔒 (Manual)" if is_override else "🟢 (Otomatis)"
             msg = (
@@ -959,7 +1448,13 @@ async def _process_print_to_printer(update: Update, num_sheets: int, custom_date
                 for sol in print_res["solutions"]:
                     err_msg += f"• {sol}\n"
 
-            await update.message.reply_text(err_msg, parse_mode="Markdown")
+            err_msg += "\n💡 _Setelah memeriksa printer, Anda dapat mencetak ulang stiker ini dengan menekan tombol di bawah atau ketik `/printlatest`._"
+
+            retry_kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔁 Cetak Ulang Dokumen Terakhir", callback_data="reprint:latest")]
+            ])
+
+            await update.message.reply_text(err_msg, reply_markup=retry_kb, parse_mode="Markdown")
             logger.error(f"Gagal print stiker: {print_res['error_detail']}")
 
         # 4. Hapus file PDF jika konfigurasi auto-delete aktif
@@ -1046,14 +1541,18 @@ async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYP
 
 
 async def post_init(application: Application):
-    """Mendaftarkan menu bantuan command di antarmuka Telegram."""
+    """Mendaftarkan menu bantuan command di antarmuka Telegram & background tasks."""
     commands = [
         BotCommand("start", "Menu utama & status"),
         BotCommand("help", "Panduan lengkap penggunaan"),
+        BotCommand("printlatest", "Cetak ulang dokumen terakhir tanpa upload"),
+        BotCommand("filehistory", "Daftar riwayat file & cetak dari history"),
+        BotCommand("printfile", "Cetak file dari history (contoh: /printfile 1)"),
+        BotCommand("clearhistory", "Hapus riwayat file (contoh: /clearhistory 1-10)"),
         BotCommand("cetak", "Cetak stiker produksi (contoh: /cetak 5)"),
         BotCommand("cetakfile", "Panduan cetak file dokumen & gambar lain"),
         BotCommand("unduh", "Unduh file PDF stiker (contoh: /unduh 1)"),
-        BotCommand("riwayat", "Riwayat pencetakan terakhir"),
+        BotCommand("riwayat", "Riwayat log pencetakan teknis"),
         BotCommand("logerror", "Riwayat error aplikasi"),
         BotCommand("exportlogs", "Unduh file log aplikasi (.log)"),
         BotCommand("info", "Info status printer & tanggal"),
@@ -1061,6 +1560,15 @@ async def post_init(application: Application):
         BotCommand("resettanggal", "Reset ke tanggal otomatis"),
     ]
     await application.bot.set_my_commands(commands)
+
+    # Inisialisasi storage history & migrasi riwayat lama
+    try:
+        history_service.init_history_service()
+    except Exception as e:
+        logger.error(f"Gagal inisialisasi history_service: {e}")
+
+    # Jalankan background periodic task auto-cleanup riwayat > 7 hari
+    application.create_task(auto_history_cleanup_task(interval_seconds=3600))
 
 
 def main():
@@ -1126,6 +1634,12 @@ def main():
     app.add_handler(CommandHandler("riwayat", riwayat_command))
     app.add_handler(CommandHandler("logerror", logerror_command))
     app.add_handler(CommandHandler("exportlogs", export_logs_command))
+
+    # Fitur Baru: Print Latest, File History, Print dari History, & Clear History
+    app.add_handler(CommandHandler(["printlatest", "reprint", "cetakterakhir"], print_latest_command))
+    app.add_handler(CommandHandler(["filehistory", "history"], file_history_command))
+    app.add_handler(CommandHandler("printfile", print_file_command))
+    app.add_handler(CommandHandler(["clearhistory", "hapushistory"], clear_history_command))
 
     # Callback Query Handler untuk tombol pilihan ukuran kertas & copies
     app.add_handler(CallbackQueryHandler(handle_callback_query))
