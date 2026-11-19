@@ -96,7 +96,8 @@ PRINTER_NAME = None
 | `/cetak <jumlah>` | Cetak jumlah lembar stiker ke printer (contoh: `/cetak 5`) |
 | `/cetak <jumlah> <tgl>` | Cetak stiker dengan tanggal kustom (contoh: `/cetak 5 12-12-2012`) |
 | `/cetakfile` | Panduan mencetak dokumen / gambar lain & pilihan ukuran |
-| `/unduh <jumlah> [tgl]` | Unduh file PDF stiker ke chat Telegram tanpa mencetak |
+| `/convert` | **Konversi file ke PDF** (reply dokumen / kirim dengan caption `/convert`) |
+| `/unduh <jumlah> [tgl]` | Unduh PDF stiker atau konversi attachment file ke PDF via reply |
 | `/printlatest` | **Cetak ulang dokumen terakhir tanpa perlu upload file** |
 | `/filehistory` | **Tampilkan riwayat file & cetak file dari history** |
 | `/printfile <nomor>` | **Cetak file tertentu dari history (contoh: `/printfile 1`)** |
@@ -108,6 +109,26 @@ PRINTER_NAME = None
 | `/settanggal <tgl>` | Kunci tanggal sementara saat sesi debugging |
 | `/resettanggal` | Lepas kunci tanggal dan kembali ke otomatis |
 | `/help` | Panduan lengkap seluruh fitur |
+
+---
+
+## 📑 Konversi Dokumen & Pratinjau (Preview)
+
+1. **Konversi ke Format PDF (`/convert` atau `/unduh`)**:
+   - Mendukung konversi dokumen **MS Word** (`.docx`, `.doc`), **MS Excel** (`.xlsx`, `.xls`), **MS PowerPoint** (`.pptx`, `.ppt`), dan **Gambar** (`.jpg`, `.png`, `.webp`, `.bmp`) menjadi format `.pdf`.
+   - Menggunakan mesin *Pure Python* (ReportLab, ZipFile, XML parser) sehingga bekerja 100% pada sistem Windows **tanpa memerlukan instalasi Microsoft Office**.
+   - Cara pakai: Balas (reply) file yang dikirim dengan `/convert` atau `/unduh`, kirim dengan caption `/convert`, atau klik tombol `[ 📄 Convert ke PDF ]`.
+
+2. **Pratinjau Dokumen (Preview) & Persetujuan Cetak**:
+   - File di luar gambar, PDF, dan MS Word (yaitu **Excel** dan **PowerPoint**) otomatis menampilkan gambar pratinjau (preview multi-halaman awal) ke chat Telegram sebelum dikirim ke printer fisik.
+   - Bot menunggu persetujuan pengguna dengan tombol interaktif:
+     - `[ ✅ Setuju & Cetak ]`: Melanjutkan pencetakan file ke printer fisik.
+     - `[ 📄 Unduh PDF ]`: Mengunduh dokumen hasil konversi dalam bentuk file PDF.
+     - `[ ❌ Batalkan ]`: Membatalkan proses pencetakan dan membersihkan file sementara.
+
+3. **Dukungan Media Group (Album Telegram)**:
+   - Pengguna dapat mengirim banyak file sekaligus dalam satu album/grup.
+   - Perintah pada caption album (seperti `/unduh`, `/convert`, atau `/cetak A4`) otomatis diterapkan ke seluruh file di dalam grup tersebut.
 
 ---
 
