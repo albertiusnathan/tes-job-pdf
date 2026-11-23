@@ -1,6 +1,6 @@
 # 🏷️ Bot Stiker Tanggal Produksi & Cetak Dokumen Otomatis
 
-Bot Telegram untuk otomasi cetak stiker tanggal produksi (kertas F4, 72 label per lembar) dan **pencetakan berbagai jenis file dokumen lain (PDF, Gambar)** langsung ke printer default dengan pengaturan ukuran kertas dinamis serta sistem logging lengkap.
+Bot Telegram untuk otomasi cetak stiker tanggal produksi (kertas F4, 72 label per lembar) dan **pencetakan berbagai jenis file dokumen (PDF, Gambar, serta Dokumen MS Office: Word, Excel, PowerPoint)** langsung ke printer default dengan pengaturan ukuran kertas dinamis, sistem penggabungan album, serta sistem logging dan riwayat lengkap.
 
 ---
 
@@ -8,39 +8,46 @@ Bot Telegram untuk otomasi cetak stiker tanggal produksi (kertas F4, 72 label pe
 
 - **Integrasi Langsung ke Printer (`win32print`)**: File otomatis diproses dan dikirim ke Windows Print Spooler untuk dieksekusi seketika ke Default Printer tanpa harus dibuka manual.
 - **Deteksi Otomatis & Diagnostik Printer**: Jika cetak gagal, bot memberikan informasi detail penyebabnya (misal: kertas di tray habis, tinta/toner habis, paper jam/kertas macet, cover terbuka, printer offline/mati).
-- **Cetak File Lain Selain Stiker**: Kirim file dokumen (**PDF**) atau gambar (**JPG, JPEG, PNG, WEBP, BMP**) langsung ke bot.
+- **Cetak File Dokumen, Gambar & Format Office**: Kirim file dokumen (**PDF**), gambar (**JPG, JPEG, PNG, WEBP, BMP**), atau dokumen **MS Office** (**Word** `.docx`/`.doc`, **Excel** `.xlsx`/`.xls`, **PowerPoint** `.pptx`/`.ppt`) langsung ke bot.
 - **Pengaturan Ukuran Dokumen Dinamis**:
   - Pilihan ukuran kertas didukung langsung: **F4 (Folio 215,9 × 330,2 mm)**, **A4 (210,0 × 297,0 mm)**, **Letter**, **Legal**, **A5**, dan **A3**.
   - Dilengkapi antarmuka tombol interaktif (*Inline Keyboard*) untuk memilih ukuran dan jumlah copy dalam 1 klik.
   - Dukungan caption cepat saat kirim file (contoh: caption `A4` atau `F4 2` langsung mencetak 2 lembar F4).
-- **Sistem Logging Terstruktur**:
+- **Sistem Logging & Database Riwayat**:
   - **History Input Telegram**: Mencatat setiap perintah, teks, upload file, dan callback button dari pengguna (`logs/telegram_inputs.log`).
   - **History File yang Diprint**: Mencatat detail setiap pencetakan (nama file, tipe dokumen, ukuran kertas, jumlah copy, nama printer, status sukses/gagal, dan pesan error) (`logs/print_history.log`).
+  - **Database Riwayat Terstruktur**: Menyimpan indeks riwayat, metadata, dan status dokumen dalam format JSON (`logs/print_history.json`).
+  - **Penyimpanan Salinan Dokumen**: Menyimpan file PDF hasil konversi/cetak di folder `output/history/` agar siap dicetak ulang sewaktu-waktu.
   - **History Error Aplikasi**: Mencatat semua exception, kegagalan sensor printer, dan error sistem dengan stack trace lengkap (`logs/app_errors.log`).
   - Perintah langsung di Telegram untuk memantau log: `/riwayat`, `/logerror`, dan `/exportlogs`.
 - **Cetak Dokumen Terakhir Tanpa Upload Ulang (`/printlatest`)**: Jika proses pencetakan terakhir gagal (misal printer mati, offline, atau kehabisan kertas), pengguna dapat mencetak ulang dokumen tersebut kapan saja tanpa perlu mengunggah ulang file. Bot juga menyertakan tombol interaktif `[🔁 Cetak Ulang Dokumen Terakhir]` pada pesan error.
 - **Riwayat File Dokumen (`/filehistory`)**: Menampilkan daftar nama file dan waktu cetak secara rapi. Pengguna dapat langsung mencetak ulang file apapun dari riwayat cukup dengan menekan tombol nomor urutan dokumen atau mengetik `/printfile <nomor>`.
 - **Pembersihan Riwayat (`/clearhistory`)**:
-  - **Otomatis**: Seluruh riwayat dan file fisik yang berusia lebih dari 7 hari otomatis dibersihkan oleh sistem sesuai urutan kronologis untuk menjaga ruang penyimpanan tetap bersih.
+  - **Otomatis**: Seluruh riwayat dan file fisik yang berusia lebih dari batas retensi (default: 7 hari) otomatis dibersihkan oleh background task secara berkala setiap jam.
   - **By Input (Manual)**: Pengguna dapat menghapus riwayat berdasarkan nomor urutan (order), contoh: `/clearhistory 1`, range `/clearhistory 1-10`, daftar `/clearhistory 1, 3, 5`, atau seluruhnya `/clearhistory all`. File fisik dokumen terkait di server langsung dihapus dari disk.
+- **Penggabungan Media Group / Album ke PDF**: Mengirim banyak file sekaligus (album) dapat digabungkan langsung menjadi 1 file PDF terpadu dengan urutan halaman yang presisi atau diproses cetak sekaligus.
+- **Pratinjau (Preview) Excel & PowerPoint**: File spreadsheet dan presentasi otomatis dibuatkan gambar pratinjau lembar kerja sebelum dikirim ke mesin cetak fisik.
 - **Cetak Stiker Tanggal Produksi**:
   - Ukuran kertas F4 (Folio), 3 kolom × 24 baris = 72 stiker/lembar (ukuran label: 6,8 cm × 1,3 cm).
   - Format: `TGL PRODUKSI : DD MMM YYYY` dan `EXPIRED DATE  : DD MMM YYYY`.
   - Tanggal expired otomatis persis 1 tahun setelah tanggal produksi (handling kabisat 29 Feb).
-- **Pemisahan Kredensial & Stage**: Stage Testing vs Production dikontrol via boolean di `config.py`.
+- **Pemisahan Kredensial & Stage**: Stage Testing vs Production dikontrol via boolean di `config.py` dan data sensitif di `credentials/.env`.
 
 ---
 
-## 📁 Struktur Sistem Logging (`logs/`)
+## 📁 Struktur Sistem Logging & Penyimpanan Riwayat
 
-Sistem pencatatan terpusat menggunakan file berotasi otomatis (*RotatingFileHandler*, maks 5 MB per file):
+Sistem pencatatan log menggunakan rotasi otomatis (*RotatingFileHandler*, maks 5 MB per file), sedangkan riwayat dokumen disimpan terstruktur:
 
-| File Log | Deskripsi Catatan |
+| File / Folder | Deskripsi Catatan & Penyimpanan |
 |---|---|
 | `logs/telegram_inputs.log` | Seluruh aktivitas input user (command, teks, angka, dokumen, callback menu, status otorisasi) |
-| `logs/print_history.log` | Riwayat seluruh file yang dikirim ke printer (stiker maupun file luar, ukuran kertas, jumlah copy, hasil cetak) |
+| `logs/print_history.log` | Log teks audit seluruh pencetakan (stiker maupun file luar, ukuran kertas, copy, hasil cetak) |
+| `logs/print_history.json` | Database JSON riwayat cetak terstruktur untuk fitur `/printlatest`, `/filehistory`, dan `/printfile` |
 | `logs/app_errors.log` | Catatan error teknis aplikasi, exception, kendala spooler, atau printer offline |
 | `logs/app.log` | Log umum debug aplikasi |
+| `output/history/` | Direktori penyimpanan fisik salinan file PDF riwayat yang siap dicetak ulang |
+| `output/uploads/` | Direktori penampungan sementara (*staging*) file yang diunggah pengguna |
 
 ---
 
@@ -66,7 +73,7 @@ Sistem pencatatan terpusat menggunakan file berotasi otomatis (*RotatingFileHand
 
 ---
 
-## ⚙️ Pengaturan di `config.py`
+## ⚙️ Pengaturan di `config.py` & Kredensial
 
 Buka file [config.py](file:///f:/Google%20Antigravity/tes-job-pdf/config.py):
 
@@ -84,6 +91,19 @@ MANUAL_EXPIRED_DATE = "2027-12-26"
 
 # 3. Printer Tujuan (Set None untuk menggunakan Default Printer Windows)
 PRINTER_NAME = None
+
+# 4. Batas Retensi Riwayat Dokumen (Hari)
+HISTORY_RETENTION_DAYS = 7
+```
+
+Kredensial dan data sensitif diatur terpisah pada file [credentials/.env](file:///f:/Google%20Antigravity/tes-job-pdf/credentials/.env):
+```env
+# Token Bot Telegram (Testing & Production)
+TEST_BOT_TOKEN=YOUR_TEST_BOT_TOKEN_HERE
+PROD_BOT_TOKEN=YOUR_PROD_BOT_TOKEN_HERE
+
+# Whitelist Akun Telegram yang Berhak Mengakses Bot
+AUTHORIZED_USER_IDS=123456789,987654321
 ```
 
 ---
@@ -112,23 +132,29 @@ PRINTER_NAME = None
 
 ---
 
-## 📑 Konversi Dokumen & Pratinjau (Preview)
+## 📑 Konversi Dokumen, Pratinjau (Preview) & Penggabungan Album
 
 1. **Konversi ke Format PDF (`/convert` atau `/unduh`)**:
    - Mendukung konversi dokumen **MS Word** (`.docx`, `.doc`), **MS Excel** (`.xlsx`, `.xls`), **MS PowerPoint** (`.pptx`, `.ppt`), dan **Gambar** (`.jpg`, `.png`, `.webp`, `.bmp`) menjadi format `.pdf`.
-   - Menggunakan mesin *Pure Python* (ReportLab, ZipFile, XML parser) sehingga bekerja 100% pada sistem Windows **tanpa memerlukan instalasi Microsoft Office**.
-   - Cara pakai: Balas (reply) file yang dikirim dengan `/convert` atau `/unduh`, kirim dengan caption `/convert`, atau klik tombol `[ 📄 Convert ke PDF ]`.
+   - **Mekanisme Dual-Engine**:
+     - *Prioritas 1 (COM Automation)*: Menggunakan Microsoft Office otomatis via Windows jika terpasang di sistem.
+     - *Prioritas 2 (Pure Python Fallback)*: Berjalan 100% menggunakan pustaka bawaan & ReportLab/ZipFile/XML sehingga tetap berfungsi normal pada sistem Windows **tanpa instalasi Microsoft Office**.
+   - Cara pakai: Balas (*reply*) file dokumen dengan `/convert` atau `/unduh`, kirim dengan caption `/convert`, atau klik tombol `[ 📄 Convert ke PDF ]`.
 
 2. **Pratinjau Dokumen (Preview) & Persetujuan Cetak**:
-   - File di luar gambar, PDF, dan MS Word (yaitu **Excel** dan **PowerPoint**) otomatis menampilkan gambar pratinjau (preview multi-halaman awal) ke chat Telegram sebelum dikirim ke printer fisik.
+   - File di luar gambar, PDF, dan MS Word (khususnya spreadsheet **Excel** dan slide **PowerPoint**) otomatis menampilkan gambar pratinjau lembar kerja awal ke chat Telegram sebelum dikirim ke mesin cetak fisik.
    - Bot menunggu persetujuan pengguna dengan tombol interaktif:
      - `[ ✅ Setuju & Cetak ]`: Melanjutkan pencetakan file ke printer fisik.
      - `[ 📄 Unduh PDF ]`: Mengunduh dokumen hasil konversi dalam bentuk file PDF.
      - `[ ❌ Batalkan ]`: Membatalkan proses pencetakan dan membersihkan file sementara.
 
-3. **Dukungan Media Group (Album Telegram)**:
-   - Pengguna dapat mengirim banyak file sekaligus dalam satu album/grup.
-   - Perintah pada caption album (seperti `/unduh`, `/convert`, atau `/cetak A4`) otomatis diterapkan ke seluruh file di dalam grup tersebut.
+3. **Dukungan Media Group (Album Telegram) & Gabung ke 1 PDF (*Merge*)**:
+   - **Kirim Banyak File Sekaligus**: Bot mendeteksi pengiriman album foto/dokumen dan menampungnya secara berurutan sesuai timestamp dan urutan pesan.
+   - **Menu Interaktif Album**:
+     - `[ 📑 Gabung Jadi 1 PDF ]`: Menggabungkan seluruh file dalam album menjadi satu file PDF tunggal (format nama: `album_YYYYMMDD_HHMMSS.pdf`) secara urut.
+     - `[ 📄 Konversi Terpisah per File ]`: Mengonversi tiap dokumen/gambar menjadi file PDF tersendiri secara individual.
+     - `[ ❌ Batalkan ]`: Membatalkan antrean album dan menghapus file sementara.
+   - **Cetak Album Langsung**: Jika album dikirimkan dengan caption ukuran kertas (contoh: `A4` atau `F4 2`), seluruh dokumen di dalam album otomatis dikirim langsung ke printer secara berurutan.
 
 ---
 
