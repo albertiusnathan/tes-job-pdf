@@ -10,15 +10,47 @@ Dilengkapi:
 
 import os
 import time
+import shutil
+import subprocess
+import threading
 import logging
 import win32print
 import win32api
 import win32con
 
+from config import (
+    SUMATRAPDF_PATH,
+    PRINT_LOCK_TIMEOUT,
+    PRINT_JOB_TIMEOUT,
+    PRINT_POLL_INTERVAL,
+)
 from logger_service import log_print_job, log_app_error
 from document_service import get_paper_spec
 
 logger = logging.getLogger("PrinterService")
+
+# Lock global untuk mencegah race condition saat beberapa job print datang bersamaan
+_PRINT_LOCK = threading.Lock()
+
+
+def find_sumatrapdf() -> str:
+    """Mencari path executable SumatraPDF.exe di sistem Windows."""
+    if SUMATRAPDF_PATH and os.path.isfile(SUMATRAPDF_PATH):
+        return SUMATRAPDF_PATH
+
+    in_path = shutil.which("SumatraPDF.exe") or shutil.which("SumatraPDF")
+    if in_path:
+        return in_path
+
+    candidates = [
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "SumatraPDF", "SumatraPDF.exe"),
+        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "SumatraPDF", "SumatraPDF.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "SumatraPDF", "SumatraPDF.exe"),
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    return ""
 
 # ==============================================================
 # KAMUS STATUS PRINTER & KODE ERROR (win32print)
@@ -218,6 +250,141 @@ def set_printer_f4_devmode(printer_name: str):
     set_printer_devmode(printer_name, paper_size_key="F4", copies=1)
 
 
+def _get_spooler_job_ids(printer_name: str) -> set:
+    """Mengambil set JobId yang sedang berada di antrean spooler printer."""
+    try:
+        hPrinter = win32print.OpenPrinter(printer_name)
+        try:
+            jobs = win32print.EnumJobs(hPrinter, 0, -1, 2)
+            return {job["JobId"] for job in jobs}
+        finally:
+            win32print.ClosePrinter(hPrinter)
+    except Exception:
+        return set()
+
+
+def _poll_spooler_until_done(
+    printer_name: str,
+    baseline_job_ids: set,
+    timeout: float = PRINT_JOB_TIMEOUT,
+    poll_interval: float = PRINT_POLL_INTERVAL,
+) -> dict:
+    """
+    Memantau antrean spooler Windows sampai job baru selesai dicetak,
+    mengalami kendala fisik/error, atau melewati batas waktu (timeout).
+    """
+    start_time = time.monotonic()
+    saw_new_job = False
+    grace_period = 6.0  # Jika job langsung selesai sangat cepat sebelum sempat terdeteksi
+
+    time.sleep(1.5)
+
+    while True:
+        elapsed = time.monotonic() - start_time
+        diag = get_printer_diagnostics(printer_name)
+
+        if not diag["is_ready"]:
+            return {
+                "completed": False,
+                "status": "problem",
+                "issues": diag["issues"],
+                "solutions": diag["solutions"],
+            }
+
+        current_ids = _get_spooler_job_ids(printer_name)
+        new_ids = current_ids - baseline_job_ids
+
+        if new_ids:
+            saw_new_job = True
+        elif saw_new_job:
+            # Job baru sempat masuk antrean dan kini sudah hilang -> selesai dicetak
+            return {"completed": True, "status": "completed", "issues": [], "solutions": []}
+        elif elapsed >= grace_period:
+            # Tidak ada error dan tidak ada job tertahan setelah grace period -> dianggap selesai cepat
+            return {"completed": True, "status": "completed", "issues": [], "solutions": []}
+
+        if elapsed >= timeout:
+            return {
+                "completed": False,
+                "status": "timeout",
+                "issues": [f"Job cetak melewati batas waktu ({int(timeout)} detik) di antrean spooler."],
+                "solutions": ["Periksa antrean printer di Windows (Devices and Printers) dan pastikan printer tidak macet."],
+            }
+
+        time.sleep(poll_interval)
+
+
+def _send_to_spooler(abs_path: str, target_printer: str, copies: int, timeout: float) -> tuple:
+    """
+    Mengirim file ke spooler printer.
+    Untuk file PDF, memprioritaskan SumatraPDF (-print-to) jika tersedia,
+    dan fallback ke win32api.ShellExecute jika tidak ditemukan.
+    Mengembalikan (ok: bool, method: str, error_msg: str, solutions: list).
+    """
+    is_pdf = abs_path.lower().endswith(".pdf")
+    sumatra_path = find_sumatrapdf() if is_pdf else ""
+
+    if is_pdf and sumatra_path:
+        cmd = [
+            sumatra_path,
+            "-print-to", target_printer,
+            "-silent",
+            "-print-settings", f"{max(1, int(copies))}x",
+            abs_path,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode != 0:
+                stderr_text = proc.stderr.decode("utf-8", errors="replace").strip()
+                return (
+                    False,
+                    "SumatraPDF",
+                    f"SumatraPDF gagal mencetak (exit code {proc.returncode}): {stderr_text or 'Unknown error'}",
+                    ["Pastikan SumatraPDF terinstall dengan benar dan file PDF tidak korup."],
+                )
+            return (True, "SumatraPDF", "", [])
+        except subprocess.TimeoutExpired:
+            return (
+                False,
+                "SumatraPDF",
+                f"Proses SumatraPDF timeout setelah {int(timeout)} detik.",
+                ["Periksa apakah dialog printer muncul atau restart layanan Print Spooler Windows."],
+            )
+        except Exception as e:
+            return (
+                False,
+                "SumatraPDF",
+                f"Gagal menjalankan SumatraPDF: {e}",
+                ["Periksa path SumatraPDF di config.py atau install ulang SumatraPDF."],
+            )
+
+    if is_pdf and not sumatra_path:
+        logger.warning("SumatraPDF.exe tidak ditemukan, fallback ke ShellExecute.")
+
+    ret = win32api.ShellExecute(
+        0,
+        "printto",
+        abs_path,
+        f'"{target_printer}"',
+        ".",
+        0,  # SW_HIDE
+    )
+    if ret <= 32:
+        return (
+            False,
+            "ShellExecute",
+            f"Gagal mengeksekusi print command (Error Code: {ret}).",
+            ["Install SumatraPDF atau pastikan ada pembaca PDF bawaan Windows."],
+        )
+    return (True, "ShellExecute", "", [])
+
+
 def print_document(
     file_path: str,
     printer_name: str = None,
@@ -295,71 +462,10 @@ def print_document(
             "solutions": ["Buka menu Windows Settings -> Printers & Scanners, lalu tentukan Default Printer."],
         }
 
-    # 2. Pengecekan Awal Status Printer (Pre-print check)
-    diag_before = get_printer_diagnostics(target_printer)
-    if not diag_before["is_ready"]:
-        error_msg = "; ".join(diag_before["issues"])
-        log_print_job(
-            user_id=user_id,
-            username=username,
-            file_name=file_name,
-            file_path=file_path,
-            doc_type=doc_type,
-            paper_size=paper_name,
-            copies=copies,
-            printer_name=target_printer,
-            success=False,
-            error_detail=f"Pre-check failed: {error_msg}",
-        )
-        log_app_error("PRINTER_SERVICE", f"Pre-check printer '{target_printer}' tidak siap: {error_msg}", user_id=user_id)
-        return {
-            "success": False,
-            "printer_name": target_printer,
-            "paper_size": paper_name,
-            "message": f"Printer '{target_printer}' tidak siap mencetak.",
-            "error_detail": error_msg,
-            "solutions": diag_before["solutions"],
-        }
-
-    # 3. Terapkan Pengaturan Kertas pada DevMode Printer
-    set_printer_devmode(target_printer, paper_size_key=paper_size_key, copies=copies)
-
-    # 4. Eksekusi Pencetakan ke Windows Spooler
-    abs_path = os.path.abspath(file_path)
-    try:
-        ret = win32api.ShellExecute(
-            0,
-            "printto",
-            abs_path,
-            f'"{target_printer}"',
-            ".",
-            0  # SW_HIDE
-        )
-        if ret <= 32:
-            err_msg = f"Gagal mengeksekusi print command (Error Code: {ret})."
-            log_print_job(
-                user_id=user_id,
-                username=username,
-                file_name=file_name,
-                file_path=file_path,
-                doc_type=doc_type,
-                paper_size=paper_name,
-                copies=copies,
-                printer_name=target_printer,
-                success=False,
-                error_detail=err_msg,
-            )
-            log_app_error("PRINTER_SERVICE", f"ShellExecute error code {ret} saat mencetak {file_name}", user_id=user_id)
-            return {
-                "success": False,
-                "printer_name": target_printer,
-                "paper_size": paper_name,
-                "message": err_msg,
-                "error_detail": "Sistem Windows gagal meneruskan file ke aplikasi pencetak.",
-                "solutions": ["Pastikan ada pembaca PDF bawaan Windows atau coba print manual sekali."],
-            }
-    except Exception as e:
-        err_msg = f"Terjadi exception saat mengirim file ke spooler: {str(e)}"
+    # 2. Acquire lock untuk mencegah race condition antar job Telegram
+    acquired = _PRINT_LOCK.acquire(timeout=PRINT_LOCK_TIMEOUT)
+    if not acquired:
+        err_msg = f"Printer sedang sibuk memproses job lain (timeout {PRINT_LOCK_TIMEOUT} detik)."
         log_print_job(
             user_id=user_id,
             username=username,
@@ -372,22 +478,133 @@ def print_document(
             success=False,
             error_detail=err_msg,
         )
-        log_app_error("PRINTER_SERVICE", err_msg, user_id=user_id, exc_info=True)
         return {
             "success": False,
             "printer_name": target_printer,
             "paper_size": paper_name,
-            "message": "Terjadi error saat mengirim file ke spooler printer.",
-            "error_detail": str(e),
-            "solutions": ["Periksa apakah antrean printer sedang terblokir."],
+            "message": err_msg,
+            "error_detail": "Antrean internal sedang penuh/sibuk.",
+            "solutions": ["Tunggu beberapa saat hingga job sebelumnya selesai, lalu coba lagi."],
         }
 
-    # 5. Monitoring Antrean Cetak & Deteksi Kegagalan Seketika (Post-print check)
-    time.sleep(2.0)
-    diag_after = get_printer_diagnostics(target_printer)
+    try:
+        # 3. Pengecekan Awal Status Printer (Pre-print check)
+        diag_before = get_printer_diagnostics(target_printer)
+        if not diag_before["is_ready"]:
+            error_msg = "; ".join(diag_before["issues"])
+            log_print_job(
+                user_id=user_id,
+                username=username,
+                file_name=file_name,
+                file_path=file_path,
+                doc_type=doc_type,
+                paper_size=paper_name,
+                copies=copies,
+                printer_name=target_printer,
+                success=False,
+                error_detail=f"Pre-check failed: {error_msg}",
+            )
+            log_app_error("PRINTER_SERVICE", f"Pre-check printer '{target_printer}' tidak siap: {error_msg}", user_id=user_id)
+            return {
+                "success": False,
+                "printer_name": target_printer,
+                "paper_size": paper_name,
+                "message": f"Printer '{target_printer}' tidak siap mencetak.",
+                "error_detail": error_msg,
+                "solutions": diag_before["solutions"],
+            }
 
-    if not diag_after["is_ready"]:
-        error_msg = "; ".join(diag_after["issues"])
+        # 4. Terapkan Pengaturan Kertas pada DevMode Printer
+        set_printer_devmode(target_printer, paper_size_key=paper_size_key, copies=copies)
+
+        # Snapshot JobId sebelum mengirim job baru agar tidak tertukar dengan job lain
+        baseline_job_ids = _get_spooler_job_ids(target_printer)
+
+        # 5. Eksekusi Pencetakan ke Windows Spooler (SumatraPDF / ShellExecute)
+        abs_path = os.path.abspath(file_path)
+        try:
+            sent_ok, method, err_msg, sols = _send_to_spooler(
+                abs_path, target_printer, copies=copies, timeout=PRINT_JOB_TIMEOUT
+            )
+            if not sent_ok:
+                log_print_job(
+                    user_id=user_id,
+                    username=username,
+                    file_name=file_name,
+                    file_path=file_path,
+                    doc_type=doc_type,
+                    paper_size=paper_name,
+                    copies=copies,
+                    printer_name=target_printer,
+                    success=False,
+                    error_detail=err_msg,
+                )
+                log_app_error("PRINTER_SERVICE", f"{method} error saat mencetak {file_name}: {err_msg}", user_id=user_id)
+                return {
+                    "success": False,
+                    "printer_name": target_printer,
+                    "paper_size": paper_name,
+                    "message": err_msg,
+                    "error_detail": err_msg,
+                    "solutions": sols,
+                }
+        except Exception as e:
+            err_msg = f"Terjadi exception saat mengirim file ke spooler: {str(e)}"
+            log_print_job(
+                user_id=user_id,
+                username=username,
+                file_name=file_name,
+                file_path=file_path,
+                doc_type=doc_type,
+                paper_size=paper_name,
+                copies=copies,
+                printer_name=target_printer,
+                success=False,
+                error_detail=err_msg,
+            )
+            log_app_error("PRINTER_SERVICE", err_msg, user_id=user_id, exc_info=True)
+            return {
+                "success": False,
+                "printer_name": target_printer,
+                "paper_size": paper_name,
+                "message": "Terjadi error saat mengirim file ke spooler printer.",
+                "error_detail": str(e),
+                "solutions": ["Periksa apakah antrean printer sedang terblokir."],
+            }
+
+        # 6. Monitoring Antrean Spooler sampai selesai / problem / timeout
+        poll_res = _poll_spooler_until_done(
+            target_printer,
+            baseline_job_ids=baseline_job_ids,
+            timeout=PRINT_JOB_TIMEOUT,
+            poll_interval=PRINT_POLL_INTERVAL,
+        )
+
+        if not poll_res["completed"]:
+            error_msg = "; ".join(poll_res["issues"])
+            log_print_job(
+                user_id=user_id,
+                username=username,
+                file_name=file_name,
+                file_path=file_path,
+                doc_type=doc_type,
+                paper_size=paper_name,
+                copies=copies,
+                printer_name=target_printer,
+                success=False,
+                error_detail=f"Spooler {poll_res['status']}: {error_msg}",
+            )
+            log_app_error("PRINTER_SERVICE", f"Spooler {poll_res['status']} '{target_printer}': {error_msg}", user_id=user_id)
+            return {
+                "success": False,
+                "printer_name": target_printer,
+                "paper_size": paper_name,
+                "message": f"Job terkirim ({method}) tetapi mengalami kendala: {error_msg}",
+                "error_detail": error_msg,
+                "solutions": poll_res["solutions"],
+            }
+
+        # Berhasil dicetak dan selesai dari antrean spooler
         log_print_job(
             user_id=user_id,
             username=username,
@@ -397,40 +614,19 @@ def print_document(
             paper_size=paper_name,
             copies=copies,
             printer_name=target_printer,
-            success=False,
-            error_detail=f"Post-check alert: {error_msg}",
+            success=True,
+            error_detail=f"Selesai dicetak via {method} ke {target_printer}",
         )
-        log_app_error("PRINTER_SERVICE", f"Post-check error '{target_printer}': {error_msg}", user_id=user_id)
         return {
-            "success": False,
+            "success": True,
             "printer_name": target_printer,
-            "paper_size": paper_name,
-            "message": f"Job terkirim tetapi printer mengalami kendala: {error_msg}",
-            "error_detail": error_msg,
-            "solutions": diag_after["solutions"],
+            "paper_size": f"{paper_name} ({paper_spec['desc']})",
+            "message": f"File selesai dicetak ke printer '{target_printer}' (via {method}).",
+            "error_detail": None,
+            "solutions": [],
         }
-
-    # Berhasil terkirim dan diterima antrean printer
-    log_print_job(
-        user_id=user_id,
-        username=username,
-        file_name=file_name,
-        file_path=file_path,
-        doc_type=doc_type,
-        paper_size=paper_name,
-        copies=copies,
-        printer_name=target_printer,
-        success=True,
-        error_detail=f"Berhasil dikirim ke {target_printer}",
-    )
-    return {
-        "success": True,
-        "printer_name": target_printer,
-        "paper_size": f"{paper_name} ({paper_spec['desc']})",
-        "message": f"File berhasil dikirim ke printer '{target_printer}'.",
-        "error_detail": None,
-        "solutions": [],
-    }
+    finally:
+        _PRINT_LOCK.release()
 
 
 def print_pdf_f4(

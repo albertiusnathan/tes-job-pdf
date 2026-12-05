@@ -40,6 +40,16 @@ MANUAL_EXPIRED_DATE = "2027-12-26"
 # ==============================================================
 PRINTER_NAME = None
 
+# Path ke SumatraPDF.exe untuk pencetakan PDF yang lebih cepat & stabil.
+# Set None untuk auto-detect di lokasi instalasi standar Windows / PATH.
+# Contoh: r"C:\Program Files\SumatraPDF\SumatraPDF.exe"
+SUMATRAPDF_PATH = None
+
+# Timeout & interval monitoring antrean printer (spooler) dalam detik
+PRINT_LOCK_TIMEOUT = 30       # Maksimal waktu tunggu antrean jika ada job lain sedang berjalan
+PRINT_JOB_TIMEOUT = 120       # Maksimal waktu tunggu spooler menyelesaikan pencetakan
+PRINT_POLL_INTERVAL = 2.0     # Interval pengecekan status job di spooler (detik)
+
 # ==============================================================
 # 3. LOADER DATA KREDENSIAL & SENSITIF (.env)
 # ==============================================================

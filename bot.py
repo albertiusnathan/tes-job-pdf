@@ -1574,8 +1574,9 @@ async def _execute_file_print(
             paper_size_key=paper_size_key,
         )
 
-        # 2. Kirim ke printer dengan DevMode ukuran kertas & copies
-        print_res = print_document(
+        # 2. Kirim ke printer dengan DevMode ukuran kertas & copies (non-blocking + spooler polling)
+        print_res = await asyncio.to_thread(
+            print_document,
             file_path=prepared_path,
             printer_name=target_printer,
             paper_size_key=paper_size_key,
@@ -1772,7 +1773,8 @@ async def _handle_reprint_latest(update: Update, context: ContextTypes.DEFAULT_T
     else:
         status_msg = await update.effective_message.reply_text(loading_text, parse_mode="Markdown")
 
-    print_res = print_document(
+    print_res = await asyncio.to_thread(
+        print_document,
         file_path=file_path,
         printer_name=target_printer,
         paper_size_key=paper_size,
@@ -1849,7 +1851,8 @@ async def _execute_history_job_print(update: Update, context: ContextTypes.DEFAU
     else:
         status_msg = await update.effective_message.reply_text(loading_text, parse_mode="Markdown")
 
-    print_res = print_document(
+    print_res = await asyncio.to_thread(
+        print_document,
         file_path=file_path,
         printer_name=target_printer,
         paper_size_key=paper_size,
@@ -2167,8 +2170,9 @@ async def _process_print_to_printer(update: Update, num_sheets: int, custom_date
             expired_date=e_date,
         )
 
-        # 2. Kirim langsung ke Printer via printer_service
-        print_res = print_pdf_f4(
+        # 2. Kirim langsung ke Printer via printer_service (non-blocking + spooler polling)
+        print_res = await asyncio.to_thread(
+            print_pdf_f4,
             pdf_path=output_path,
             printer_name=target_printer,
             user_id=user_id,

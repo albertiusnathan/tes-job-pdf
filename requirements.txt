@@ -3,3 +3,7 @@ reportlab
 python-telegram-bot
 pywin32
 Pillow
+
+# External Windows Dependency (bukan paket pip):
+# SumatraPDF wajib terinstall di Windows untuk pencetakan PDF yang stabil.
+# Download: https://www.sumatrapdfreader.org/download-free-pdf-viewer
